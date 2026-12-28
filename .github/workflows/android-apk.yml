@@ -20,14 +20,9 @@ jobs:
           distribution: temurin
           java-version: "17"
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
         with:
-          accept-android-sdk-licenses: true
-      - name: Install required Android SDK packages
-        run: |
-          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | head -n 1)"
-          test -x "$SDKMANAGER"
-          "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0"
+          packages: "platforms;android-35 build-tools;35.0.0"
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
@@ -35,9 +30,9 @@ jobs:
         env:
           KEY_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          test -n "$KEY_B64" || { echo "Missing ANDROID_KEYSTORE_BASE64"; exit 1; }
-          echo "$KEY_B64" | base64 --decode > "$RUNNER_TEMP/uiagentmobile.jks"
-          test -s "$RUNNER_TEMP/uiagentmobile.jks"
+          test -n "$KEY_B64" || { echo "Missing secret: ANDROID_KEYSTORE_BASE64"; exit 1; }
+          printf '%s' "$KEY_B64" | tr -d '[:space:]' | base64 --decode > "$RUNNER_TEMP/uiagentmobile.jks"
+          test -s "$RUNNER_TEMP/uiagentmobile.jks" || { echo "Decoded keystore file is empty"; exit 1; }
       - name: Build signed APK
         env:
           ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/uiagentmobile.jks
@@ -45,15 +40,17 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          test -n "$ANDROID_KEYSTORE_PASSWORD"
-          test "$ANDROID_KEY_ALIAS" = "uiagentmobile"
-          test -n "$ANDROID_KEY_PASSWORD"
-          gradle --no-daemon :app:assembleRelease
+          test -n "$ANDROID_KEYSTORE_PASSWORD" || { echo "Missing secret: ANDROID_KEYSTORE_PASSWORD"; exit 1; }
+          test -n "$ANDROID_KEY_ALIAS" || { echo "Missing secret: ANDROID_KEY_ALIAS"; exit 1; }
+          test "$ANDROID_KEY_ALIAS" = "uiagentmobile" || { echo "Secret ANDROID_KEY_ALIAS must be 'uiagentmobile'"; exit 1; }
+          test -n "$ANDROID_KEY_PASSWORD" || { echo "Missing secret: ANDROID_KEY_PASSWORD"; exit 1; }
+          gradle --no-daemon --stacktrace :app:assembleRelease
       - name: Verify APK signature and hash
         run: |
           APK="app/build/outputs/apk/release/app-release.apk"
-          test -s "$APK"
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK"
+          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          test -s "$APK" || { echo "Release APK not found or empty: $APK"; exit 1; }
+          "$SDK_DIR/build-tools/35.0.0/apksigner" verify --verbose "$APK"
           sha256sum "$APK"
       - uses: actions/upload-artifact@v4
         with:
