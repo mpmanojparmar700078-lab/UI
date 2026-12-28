@@ -13,6 +13,12 @@ android {
         versionName = "1.0.0"
     }
     signingConfigs {
+        create("debugConfig") {
+            storeFile = file("${rootDir}/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
         create("release") {
             val keyPath = System.getenv("ANDROID_KEYSTORE_PATH")
             if (!keyPath.isNullOrBlank()) {
@@ -24,6 +30,9 @@ android {
         }
     }
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("debugConfig")
+        }
         release {
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName("release")
