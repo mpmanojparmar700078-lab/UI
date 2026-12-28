@@ -1,0 +1,2 @@
+#!/data/data/com.termux/files/usr/bin/bash
+tmux detach-client -s universal-agent 2>/dev/null && echo "AGENT DETACHED" || echo "NO ATTACHED SESSION"

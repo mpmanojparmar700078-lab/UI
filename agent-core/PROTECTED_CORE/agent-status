@@ -1,0 +1,2 @@
+#!/data/data/com.termux/files/usr/bin/bash
+tmux has-session -t universal-agent 2>/dev/null && echo "AGENT: RUNNING" || echo "AGENT: STOPPED"

@@ -1,0 +1,70 @@
+PROJECT: STEAL A PET
+PLATFORM: Standalone Android game using Godot 4.
+PURPOSE: Private playable prototype first; not a Free Fire/Craftland map.
+ROLE: You are the lead game developer. Generate the actual project files,
+not merely advice, pseudocode, or a plan. Inspect existing project files
+before changing them. Preserve useful existing work and back up files before
+replacing them.
+
+GAME CONCEPT:
+A multiplayer-inspired pet simulator, tycoon, stealing and survival game.
+Build an offline/local playable MVP first. Do not fake online multiplayer.
+If server infrastructure is absent, make the game playable locally and clearly
+mark online multiplayer as a later phase requiring an authoritative server.
+
+CORE LOOP:
+Player owns a base, earns coins from pets, buys eggs, hatches pets, places
+pets in display slots, upgrades the base, visits other bases, attempts to steal
+pets, and protects their own collection.
+
+MVP:
+- 4 distinct player bases, expandable to 12.
+- Pet shop and egg hatching.
+- At least 6 initial pets with rarity: Common, Uncommon, Rare, Epic,
+  Legendary, Mythical.
+- Pet data: unique ID, name, rarity, level, income rate, owner, display slot,
+  and protection/steal state.
+- Coins and passive income with visible HUD.
+- Base levels and pet slots: level 1=8, level 2=12, level 3=16,
+  level 4=20, level 5=24.
+- Stealing flow: enter another base, select a pet, start countdown,
+  notify owner, allow owner to catch thief, transfer ownership only after
+  successful return to own base.
+- Prevent duplicate transfers, simultaneous theft, negative coins,
+  invalid purchases, and disconnect-related duplication.
+- Base security: gate, alarm, temporary shield and basic trap.
+- Upgrade system and leaderboard placeholder.
+- Save/load local progress safely.
+- Touch-friendly Android controls and responsive UI.
+- Main menu, base, pets, shop, security, upgrades, collection and settings.
+- Basic tutorial and clear feedback for actions.
+
+FUTURE SYSTEMS:
+12 bases, 30-50 pets, trading, adventure zone, pet market, leaderboard,
+random events (Golden Pet, Double Coins, Night Mode, Mega Egg, Pet Rush,
+Coin Rain), account identity, authoritative multiplayer server and database.
+Do not claim these future systems are complete unless implemented and tested.
+
+TECHNICAL REQUIREMENTS:
+- Use Godot 4 compatible GDScript and valid .tscn/.tres/project files.
+- Inspect current project.godot and existing source before edits.
+- Organize maintainable modules such as PlayerManager, BaseManager,
+  PetManager, CoinManager, StealManager, SecurityManager, ShopManager,
+  UpgradeManager, EventManager, HUDManager and SaveManager.
+- Create real scenes and assets where possible; use procedural placeholder
+  visuals if custom art is unavailable.
+- Do not invent Godot APIs. Prefer built-in engine functionality.
+- Add README with setup, controls, implemented features and limitations.
+- Work in small stages to avoid response truncation. Return complete file
+  contents, never partial/truncated source.
+- Do not overwrite files outside this project.
+- Do not run destructive shell commands or access unrelated personal folders.
+- If a requested feature cannot be implemented or tested, state why.
+- Do not claim APK export or runtime testing unless actually completed.
+- First create a playable MVP, then expand in later resumable stages.
+
+OUTPUT:
+Return strict JSON:
+{"summary":"...","files":[{"path":"relative/path","content":"full file content"}],
+"next_steps":["..."],"needs_approval":["..."]}
+Generate actual project files now.
