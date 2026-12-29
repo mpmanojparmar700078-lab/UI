@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Scaled strictly inside the 66dp safe zone (center 54,54) -->
+    <group
+        android:scaleX="0.1615"
+        android:scaleY="0.1615"
+        android:translateX="12.66"
+        android:translateY="12.66">
+
+        <!-- Frosted glass inner rounded card (64..448, rx=92) -->
+        <path
+            android:pathData="M156,64 L356,64 C406.8,64 448,105.2 448,156 L448,356 C448,406.8 406.8,448 356,448 L156,448 C105.2,448 64,406.8 64,356 L64,156 C64,105.2 105.2,64 156,64 Z"
+            android:strokeAlpha="0.14"
+            android:strokeColor="#FFFFFF"
+            android:strokeWidth="4">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:endX="448"
+                    android:endY="448"
+                    android:startX="64"
+                    android:startY="64"
+                    android:type="linear">
+                    <item android:color="#24FFFFFF" android:offset="0.0" />
+                    <item android:color="#08FFFFFF" android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- Soft outer glow bloom layer 1 -->
+        <path
+            android:pathData="M166,165 L166,282 C166,342 205,374 256,374 C307,374 346,342 346,282 L346,165 M256,165 L256,245 M256,245 L306,295 M256,245 L206,295"
+            android:strokeAlpha="0.16"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="56">
+            <aapt:attr name="android:strokeColor">
+                <gradient
+                    android:endX="346"
+                    android:endY="374"
+                    android:startX="166"
+                    android:startY="165"
+                    android:type="linear">
+                    <item android:color="#FF65F4E5" android:offset="0.0" />
+                    <item android:color="#FF4D9DFF" android:offset="0.5" />
+                    <item android:color="#FF9B7AFF" android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- Soft mid glow bloom layer 2 -->
+        <path
+            android:pathData="M166,165 L166,282 C166,342 205,374 256,374 C307,374 346,342 346,282 L346,165 M256,165 L256,245 M256,245 L306,295 M256,245 L206,295"
+            android:strokeAlpha="0.32"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="40">
+            <aapt:attr name="android:strokeColor">
+                <gradient
+                    android:endX="346"
+                    android:endY="374"
+                    android:startX="166"
+                    android:startY="165"
+                    android:type="linear">
+                    <item android:color="#FF65F4E5" android:offset="0.0" />
+                    <item android:color="#FF4D9DFF" android:offset="0.5" />
+                    <item android:color="#FF9B7AFF" android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- Crisp primary monogram stroke -->
+        <path
+            android:pathData="M166,165 L166,282 C166,342 205,374 256,374 C307,374 346,342 346,282 L346,165 M256,165 L256,245 M256,245 L306,295 M256,245 L206,295"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="27">
+            <aapt:attr name="android:strokeColor">
+                <gradient
+                    android:endX="346"
+                    android:endY="374"
+                    android:startX="166"
+                    android:startY="165"
+                    android:type="linear">
+                    <item android:color="#FF65F4E5" android:offset="0.0" />
+                    <item android:color="#FF4D9DFF" android:offset="0.5" />
+                    <item android:color="#FF9B7AFF" android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- Center node highlight (256, 245, r=13) -->
+        <path
+            android:fillColor="#FFE2FFFD"
+            android:pathData="M256,232 A13,13 0 1,1 255.9,232 Z" />
+
+        <!-- Top terminal dots (166,145 r=6 & 346,145 r=6) -->
+        <path
+            android:fillColor="#FFB8FFF8"
+            android:pathData="M166,139 A6,6 0 1,1 165.9,139 Z" />
+        <path
+            android:fillColor="#FFB8FFF8"
+            android:pathData="M346,139 A6,6 0 1,1 345.9,139 Z" />
+
+        <!-- Crisp centered geometric "UI" lettering -->
+        <path
+            android:pathData="M234,398 L234,417 C234,424.5 239.2,429 246.5,429 C253.8,429 259,424.5 259,417 L259,398 M277,398 L277,429"
+            android:strokeColor="#FFE7F4FF"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="6.5" />
+    </group>
+</vector>
