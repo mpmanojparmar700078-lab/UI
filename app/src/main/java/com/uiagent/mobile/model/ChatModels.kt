@@ -26,6 +26,17 @@ enum class MessageRating {
     NOT_HELPFUL,
 }
 
+enum class VoiceLanguage(val storageKey: String, val bcp47: String?) {
+    AUTO("auto", null),
+    ENGLISH_IN("en_in", "en-IN"),
+    HINDI_IN("hi_in", "hi-IN");
+
+    companion object {
+        fun fromKey(key: String?): VoiceLanguage =
+            entries.firstOrNull { it.storageKey == key } ?: AUTO
+    }
+}
+
 @Immutable
 data class ChatAttachment(
     val type: AttachmentType,
@@ -75,6 +86,9 @@ data class ChatUiState(
     val isSending: Boolean = false,
     val isAttachmentTrayOpen: Boolean = false,
     val isListening: Boolean = false,
+    val speakingMessageId: String? = null,
+    val autoSpeakReplies: Boolean = false,
+    val voiceLanguage: VoiceLanguage = VoiceLanguage.AUTO,
     val pendingAttachment: ChatAttachment? = null,
     val isSettingsSheetOpen: Boolean = false,
     val isRecentChatsSheetOpen: Boolean = false,

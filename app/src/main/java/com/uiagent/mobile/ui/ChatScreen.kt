@@ -57,6 +57,8 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.automirrored.outlined.StickyNote2
+import androidx.compose.material.icons.automirrored.outlined.VolumeOff
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.rounded.Add
@@ -64,6 +66,7 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material3.HorizontalDivider
@@ -89,6 +92,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
@@ -123,6 +130,7 @@ fun ChatScreen(viewModel: ChatViewModel) {
     val density = LocalDensity.current
     val listState = rememberLazyListState()
     var draftText by rememberSaveable { mutableStateOf("") }
+    var lastInputWasVoice by rememberSaveable { mutableStateOf(false) }
 
     val activeThread = state.activeThread
     val messages = activeThread?.messages.orEmpty()
@@ -160,6 +168,7 @@ fun ChatScreen(viewModel: ChatViewModel) {
             val spoken = matches?.firstOrNull()?.trim().orEmpty()
             if (spoken.isNotEmpty()) {
                 draftText = if (draftText.isBlank()) spoken else "$draftText $spoken"
+                lastInputWasVoice = true
             }
         }
     }
@@ -172,8 +181,10 @@ fun ChatScreen(viewModel: ChatViewModel) {
     }
 
     val sendCurrentDraft = {
-        if (viewModel.sendMessage(draftText)) {
+        val speakReply = lastInputWasVoice
+        if (viewModel.sendMessage(draftText, speakReply = speakReply)) {
             draftText = ""
+            lastInputWasVoice = false
         }
     }
 
@@ -194,9 +205,19 @@ fun ChatScreen(viewModel: ChatViewModel) {
         // 1. Sticky Top App Bar (56.dp, bottom 1.dp hairline divider)
         ChatTopAppBar(
             title = activeThread?.title ?: stringResource(R.string.new_chat_title),
+            autoSpeakReplies = state.autoSpeakReplies,
+            isSpeaking = state.speakingMessageId != null,
             onOpenSettings = { viewModel.setSettingsSheetOpen(true) },
+            onToggleAutoSpeak = {
+                if (state.speakingMessageId != null) {
+                    viewModel.stopSpeaking()
+                } else {
+                    viewModel.setAutoSpeakReplies(!state.autoSpeakReplies)
+                }
+            },
             onNewChat = {
                 draftText = ""
+                lastInputWasVoice = false
                 viewModel.startNewChat()
             },
         )
@@ -261,7 +282,9 @@ fun ChatScreen(viewModel: ChatViewModel) {
                     MessageSender.USER -> OutgoingMessageItem(message = message)
                     MessageSender.ASSISTANT -> IncomingMessageItem(
                         message = message,
+                        isSpeaking = state.speakingMessageId == message.id,
                         showRatingControls = message.text != stringResource(R.string.initial_greeting),
+                        onToggleSpeak = { viewModel.toggleSpeakMessage(message) },
                         onRate = { rating -> viewModel.rateMessage(message.id, rating) },
                     )
                     MessageSender.SYSTEM -> SystemNoticeItem(message = message)
@@ -349,7 +372,10 @@ fun ChatScreen(viewModel: ChatViewModel) {
             // 4. Bottom Message Composer
             MessageComposer(
                 value = draftText,
-                onValueChange = { draftText = it },
+                onValueChange = {
+                    draftText = it
+                    if (it.isEmpty()) lastInputWasVoice = false
+                },
                 hasAttachment = state.pendingAttachment != null,
                 isSending = state.isSending,
                 isTrayOpen = state.isAttachmentTrayOpen,
@@ -360,12 +386,14 @@ fun ChatScreen(viewModel: ChatViewModel) {
                     if (state.isListening) {
                         viewModel.setListening(false)
                     } else {
+                        val langTag = state.voiceLanguage.bcp47 ?: Locale.getDefault().toLanguageTag()
                         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                             putExtra(
                                 RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                                 RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
                             )
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langTag)
                             putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your message")
                         }
                         try {
@@ -385,12 +413,16 @@ fun ChatScreen(viewModel: ChatViewModel) {
     if (state.isSettingsSheetOpen) {
         SettingsBottomSheet(
             themeMode = state.themeMode,
+            autoSpeakReplies = state.autoSpeakReplies,
+            voiceLanguage = state.voiceLanguage,
             chatScore = state.chatScore,
             configuredKeyCount = state.configuredKeyCount,
             threads = state.threads,
             activeThreadId = state.activeThreadId,
             onDismiss = { viewModel.setSettingsSheetOpen(false) },
             onSelectTheme = { viewModel.setThemeMode(it) },
+            onToggleAutoSpeak = { viewModel.setAutoSpeakReplies(it) },
+            onSelectVoiceLanguage = { viewModel.setVoiceLanguage(it) },
             onOpenRecentChats = {
                 viewModel.setSettingsSheetOpen(false)
                 viewModel.setRecentChatsSheetOpen(true)
@@ -398,6 +430,7 @@ fun ChatScreen(viewModel: ChatViewModel) {
             onSelectThread = { viewModel.selectThread(it) },
             onNewChat = {
                 draftText = ""
+                lastInputWasVoice = false
                 viewModel.startNewChat()
             },
             onOpenApiKeys = {
@@ -458,7 +491,10 @@ fun ChatScreen(viewModel: ChatViewModel) {
 @Composable
 private fun ChatTopAppBar(
     title: String,
+    autoSpeakReplies: Boolean,
+    isSpeaking: Boolean,
     onOpenSettings: () -> Unit,
+    onToggleAutoSpeak: () -> Unit,
     onNewChat: () -> Unit,
 ) {
     val colors = ChatTheme.colors
@@ -506,8 +542,31 @@ private fun ChatTopAppBar(
                 textAlign = TextAlign.Center,
                 modifier = Modifier
                     .weight(1f)
-                    .padding(horizontal = 8.dp),
+                    .padding(horizontal = 6.dp)
+                    .semantics { heading() },
             )
+
+            IconButton(
+                onClick = onToggleAutoSpeak,
+                modifier = Modifier.testTag("top_bar_voice_output_toggle"),
+            ) {
+                Icon(
+                    imageVector = when {
+                        isSpeaking -> Icons.Rounded.StopCircle
+                        autoSpeakReplies -> Icons.AutoMirrored.Outlined.VolumeUp
+                        else -> Icons.AutoMirrored.Outlined.VolumeOff
+                    },
+                    contentDescription = stringResource(
+                        if (isSpeaking) R.string.cd_stop_speaking else R.string.cd_toggle_auto_speak
+                    ),
+                    tint = when {
+                        isSpeaking -> colors.accent
+                        autoSpeakReplies -> colors.accent
+                        else -> colors.mutedInk
+                    },
+                    modifier = Modifier.size(21.dp),
+                )
+            }
 
             IconButton(
                 onClick = onNewChat,
@@ -609,13 +668,16 @@ private fun OutgoingMessageItem(message: ChatMessage) {
 @Composable
 private fun IncomingMessageItem(
     message: ChatMessage,
+    isSpeaking: Boolean,
     showRatingControls: Boolean,
+    onToggleSpeak: () -> Unit,
     onRate: (MessageRating) -> Unit,
 ) {
     val colors = ChatTheme.colors
     Column(
         modifier = Modifier
             .fillMaxWidth(0.92f)
+            .semantics { liveRegion = LiveRegionMode.Polite }
             .then(
                 if (colors.useAmbientMesh) {
                     Modifier
@@ -663,8 +725,22 @@ private fun IncomingMessageItem(
                 color = colors.mutedInk,
             )
 
+            Spacer(modifier = Modifier.width(4.dp))
+            IconButton(
+                onClick = onToggleSpeak,
+                modifier = Modifier.testTag("speak_reply_${message.id}"),
+            ) {
+                Icon(
+                    imageVector = if (isSpeaking) Icons.Rounded.StopCircle else Icons.AutoMirrored.Outlined.VolumeUp,
+                    contentDescription = stringResource(
+                        if (isSpeaking) R.string.cd_stop_speaking else R.string.cd_speak_reply
+                    ),
+                    tint = if (isSpeaking) colors.accent else colors.mutedInk,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+
             if (showRatingControls) {
-                Spacer(modifier = Modifier.width(4.dp))
                 IconButton(
                     onClick = { onRate(MessageRating.HELPFUL) },
                     modifier = Modifier.testTag("rate_helpful_${message.id}"),

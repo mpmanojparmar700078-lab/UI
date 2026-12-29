@@ -9,6 +9,7 @@ import com.uiagent.mobile.model.ChatThread
 import com.uiagent.mobile.model.MessageRating
 import com.uiagent.mobile.model.MessageSender
 import com.uiagent.mobile.model.MessageStatus
+import com.uiagent.mobile.model.VoiceLanguage
 import com.uiagent.mobile.ui.theme.AppThemeMode
 import org.json.JSONArray
 import org.json.JSONObject
@@ -29,6 +30,20 @@ class ChatRepository(private val context: Context) {
 
     fun saveThemeMode(mode: AppThemeMode) {
         prefs.edit().putString(KEY_THEME, mode.storageKey).apply()
+    }
+
+    fun loadAutoSpeakReplies(): Boolean =
+        prefs.getBoolean(KEY_AUTO_SPEAK, false)
+
+    fun saveAutoSpeakReplies(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_SPEAK, enabled).apply()
+    }
+
+    fun loadVoiceLanguage(): VoiceLanguage =
+        VoiceLanguage.fromKey(prefs.getString(KEY_VOICE_LANG, VoiceLanguage.AUTO.storageKey))
+
+    fun saveVoiceLanguage(language: VoiceLanguage) {
+        prefs.edit().putString(KEY_VOICE_LANG, language.storageKey).apply()
     }
 
     fun loadThreads(): List<ChatThread> {
@@ -256,6 +271,8 @@ class ChatRepository(private val context: Context) {
         private const val PREFS_NAME = "chat_store_prefs"
         private const val KEY_THREADS = "threads_json"
         private const val KEY_THEME = "theme_mode_v2"
+        private const val KEY_AUTO_SPEAK = "auto_speak_replies"
+        private const val KEY_VOICE_LANG = "voice_language"
         private const val MODEL_NAME = "gemini-3.5-flash-lite"
         private const val SYSTEM_INSTRUCTION =
             "You are UI Agent, a friendly conversational AI assistant. Understand Roman Hinglish, Hindi and English. Reply naturally and concisely. You are chat-only: you cannot access files, folders, shell, apps, contacts, location, microphone, camera or control the device. Never claim to perform actions outside chat. Do not output tool calls or JSON actions."

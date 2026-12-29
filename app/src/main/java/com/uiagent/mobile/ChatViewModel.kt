@@ -12,7 +12,9 @@ import com.uiagent.mobile.model.ChatUiState
 import com.uiagent.mobile.model.MessageRating
 import com.uiagent.mobile.model.MessageSender
 import com.uiagent.mobile.model.MessageStatus
+import com.uiagent.mobile.model.VoiceLanguage
 import com.uiagent.mobile.ui.theme.AppThemeMode
+import com.uiagent.mobile.voice.VoiceOutputManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,6 +30,7 @@ import java.util.UUID
 class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = ChatRepository(application.applicationContext)
+    private val voiceOutput = VoiceOutputManager(application.applicationContext)
     private val timeFormat = SimpleDateFormat("h:mm a", Locale.getDefault())
     private val defaultGreeting = application.getString(R.string.initial_greeting)
     private val newChatTitle = application.getString(R.string.new_chat_title)
@@ -37,6 +40,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         val savedTheme = repository.loadThemeMode()
+        val savedAutoSpeak = repository.loadAutoSpeakReplies()
+        val savedVoiceLang = repository.loadVoiceLanguage()
         val savedThreads = repository.loadThreads()
         val initialThreads = if (savedThreads.isEmpty()) listOf(createEmptyThread()) else savedThreads
         val activeId = initialThreads.first().id
@@ -45,6 +50,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             threads = initialThreads,
             activeThreadId = activeId,
             themeMode = savedTheme,
+            autoSpeakReplies = savedAutoSpeak,
+            voiceLanguage = savedVoiceLang,
             configuredKeyCount = keyCount,
             isApiKeysDialogOpen = false,
             chatScore = computeChatScore(initialThreads),
@@ -52,9 +59,22 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (savedThreads.isEmpty()) {
             repository.saveThreads(initialThreads)
         }
+        viewModelScope.launch {
+            voiceOutput.speakingMessageId.collect { msgId ->
+                _uiState.update { it.copy(speakingMessageId = msgId) }
+            }
+        }
+        viewModelScope.launch {
+            voiceOutput.lastError.collect { err ->
+                if (err != null) {
+                    _uiState.update { it.copy(errorBanner = err) }
+                    voiceOutput.clearError()
+                }
+            }
+        }
     }
 
-    fun sendMessage(rawText: String): Boolean {
+    fun sendMessage(rawText: String, speakReply: Boolean = false): Boolean {
         val state = _uiState.value
         val trimmed = rawText.trim()
         val attachment = state.pendingAttachment
@@ -124,6 +144,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         } + replyMsg
                     }
                     _uiState.update { it.copy(isSending = false) }
+                    val currentState = _uiState.value
+                    if (speakReply || currentState.autoSpeakReplies) {
+                        voiceOutput.speak(
+                            messageId = replyMsg.id,
+                            rawText = formatMessageForSpeech(replyMsg),
+                            voiceLanguage = currentState.voiceLanguage,
+                        )
+                    }
                 },
                 onFailure = { error ->
                     val message = error.message ?: "Request failed"
@@ -143,6 +171,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startNewChat() {
+        voiceOutput.stop()
         val current = _uiState.value
         val existingEmpty = current.threads.firstOrNull { thread ->
             thread.messages.none { it.sender == MessageSender.USER }
@@ -178,6 +207,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectThread(threadId: String) {
+        voiceOutput.stop()
         _uiState.update {
             it.copy(
                 activeThreadId = threadId,
@@ -191,6 +221,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteThread(threadId: String) {
+        if (_uiState.value.activeThreadId == threadId) {
+            voiceOutput.stop()
+        }
         val remaining = _uiState.value.threads.filterNot { it.id == threadId }
         val finalThreads = if (remaining.isEmpty()) listOf(createEmptyThread()) else remaining
         val nextActiveId = if (_uiState.value.activeThreadId == threadId) {
@@ -209,6 +242,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearCurrentChat() {
+        voiceOutput.stop()
         val active = _uiState.value.activeThread ?: return
         val reset = createEmptyThread(existingId = active.id)
         val updated = replaceOrPrependThread(_uiState.value.threads, reset)
@@ -224,6 +258,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteAllHistory() {
+        voiceOutput.stop()
         val fresh = listOf(createEmptyThread())
         repository.saveThreads(fresh)
         _uiState.update {
@@ -255,6 +290,33 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(themeMode = mode) }
     }
 
+    fun setAutoSpeakReplies(enabled: Boolean) {
+        repository.saveAutoSpeakReplies(enabled)
+        if (!enabled) voiceOutput.stop()
+        _uiState.update { it.copy(autoSpeakReplies = enabled) }
+    }
+
+    fun setVoiceLanguage(language: VoiceLanguage) {
+        repository.saveVoiceLanguage(language)
+        _uiState.update { it.copy(voiceLanguage = language) }
+    }
+
+    fun toggleSpeakMessage(message: ChatMessage) {
+        if (_uiState.value.speakingMessageId == message.id) {
+            voiceOutput.stop()
+        } else {
+            voiceOutput.speak(
+                messageId = message.id,
+                rawText = formatMessageForSpeech(message),
+                voiceLanguage = _uiState.value.voiceLanguage,
+            )
+        }
+    }
+
+    fun stopSpeaking() {
+        voiceOutput.stop()
+    }
+
     fun toggleAttachmentTray() {
         _uiState.update { it.copy(isAttachmentTrayOpen = !it.isAttachmentTrayOpen) }
     }
@@ -278,7 +340,21 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setListening(listening: Boolean) {
+        if (listening) voiceOutput.stop()
         _uiState.update { it.copy(isListening = listening) }
+    }
+
+    private fun formatMessageForSpeech(message: ChatMessage): String = buildString {
+        if (message.text.isNotBlank()) append(message.text.trim())
+        if (message.bullets.isNotEmpty()) {
+            if (isNotEmpty()) append(". ")
+            append(message.bullets.joinToString(". ") { it.trim().trimEnd('.') })
+        }
+    }
+
+    override fun onCleared() {
+        voiceOutput.release()
+        super.onCleared()
     }
 
     fun setSettingsSheetOpen(open: Boolean) {

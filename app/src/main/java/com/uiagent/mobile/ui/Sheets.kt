@@ -20,9 +20,19 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import android.app.StatusBarManager
+import android.content.ComponentName
+import android.content.Intent
+import android.graphics.drawable.Icon as AndroidIcon
+import android.os.Build
+import android.provider.Settings
+import android.widget.Toast
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccessibilityNew
+import androidx.compose.material.icons.outlined.Assistant
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
@@ -37,6 +47,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -58,9 +70,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.uiagent.mobile.R
+import com.uiagent.mobile.UiAgentTileService
 import com.uiagent.mobile.model.ChatScoreSummary
 import com.uiagent.mobile.model.ChatThread
 import com.uiagent.mobile.model.MessageSender
+import com.uiagent.mobile.model.VoiceLanguage
 import com.uiagent.mobile.ui.theme.AppThemeMode
 import com.uiagent.mobile.ui.theme.ChatTheme
 import com.uiagent.mobile.ui.theme.paletteFor
@@ -87,12 +101,16 @@ private fun SheetDragHandle() {
 @Composable
 fun SettingsBottomSheet(
     themeMode: AppThemeMode,
+    autoSpeakReplies: Boolean,
+    voiceLanguage: VoiceLanguage,
     chatScore: ChatScoreSummary,
     configuredKeyCount: Int,
     threads: List<ChatThread>,
     activeThreadId: String,
     onDismiss: () -> Unit,
     onSelectTheme: (AppThemeMode) -> Unit,
+    onToggleAutoSpeak: (Boolean) -> Unit,
+    onSelectVoiceLanguage: (VoiceLanguage) -> Unit,
     onOpenRecentChats: () -> Unit,
     onSelectThread: (String) -> Unit,
     onNewChat: () -> Unit,
@@ -137,7 +155,7 @@ fun SettingsBottomSheet(
                 val versionLabel = remember(context) {
                     runCatching {
                         context.packageManager.getPackageInfo(context.packageName, 0).versionName
-                    }.getOrNull().orEmpty().ifBlank { "1.1.0" }
+                    }.getOrNull().orEmpty().ifBlank { "1.2.0" }
                 }
                 Text(
                     text = "UI Agent · v$versionLabel",
@@ -304,6 +322,267 @@ fun SettingsBottomSheet(
                     }
                 }
             }
+
+            Spacer(modifier = Modifier.height(20.dp))
+            HorizontalDivider(thickness = 1.dp, color = colors.divider)
+
+            // Voice input & output settings
+            SectionLabel(stringResource(R.string.voice_section_label))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .border(1.dp, colors.divider, RoundedCornerShape(12.dp))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .clickable { onToggleAutoSpeak(!autoSpeakReplies) }
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .testTag("settings_auto_speak_row"),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.auto_speak_title),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = colors.primaryInk,
+                        )
+                        Text(
+                            text = stringResource(R.string.auto_speak_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.mutedInk,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Switch(
+                        checked = autoSpeakReplies,
+                        onCheckedChange = onToggleAutoSpeak,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = colors.onAccent,
+                            checkedTrackColor = colors.accent,
+                            uncheckedThumbColor = colors.mutedInk,
+                            uncheckedTrackColor = colors.subtleSurface,
+                            uncheckedBorderColor = colors.divider,
+                        ),
+                        modifier = Modifier.testTag("settings_auto_speak_switch"),
+                    )
+                }
+
+                HorizontalDivider(thickness = 1.dp, color = colors.divider)
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.voice_language_title),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.primaryInk,
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val languages = listOf(
+                            VoiceLanguage.AUTO to stringResource(R.string.voice_lang_auto),
+                            VoiceLanguage.ENGLISH_IN to stringResource(R.string.voice_lang_english),
+                            VoiceLanguage.HINDI_IN to stringResource(R.string.voice_lang_hindi),
+                        )
+                        languages.forEach { (lang, label) ->
+                            val selected = voiceLanguage == lang
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (selected) colors.settingsHighlightSurface else colors.subtleSurface
+                                    )
+                                    .border(
+                                        width = if (selected) 1.5.dp else 1.dp,
+                                        color = if (selected) colors.accent else colors.divider,
+                                        shape = RoundedCornerShape(10.dp),
+                                    )
+                                    .clickable { onSelectVoiceLanguage(lang) }
+                                    .testTag("voice_lang_${lang.storageKey}"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (selected) colors.accent else colors.primaryInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
+            HorizontalDivider(thickness = 1.dp, color = colors.divider)
+
+            // Assistant & Accessibility shortcuts (use UI Agent over any app)
+            val sheetContext = LocalContext.current
+            SectionLabel(stringResource(R.string.assistant_access_section))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .border(1.dp, colors.divider, RoundedCornerShape(12.dp))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .clickable {
+                            val assistIntent = Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
+                            runCatching { sheetContext.startActivity(assistIntent) }
+                                .onFailure {
+                                    runCatching { sheetContext.startActivity(Intent(Settings.ACTION_SETTINGS)) }
+                                }
+                        }
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .testTag("settings_default_assistant_row"),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Assistant,
+                        contentDescription = null,
+                        tint = colors.accent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.default_assistant_title),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = colors.primaryInk,
+                        )
+                        Text(
+                            text = stringResource(R.string.default_assistant_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.mutedInk,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = colors.mutedInk,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+
+                HorizontalDivider(thickness = 1.dp, color = colors.divider)
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .clickable {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                val sbm = sheetContext.getSystemService(StatusBarManager::class.java)
+                                sbm?.requestAddTileService(
+                                    ComponentName(sheetContext, UiAgentTileService::class.java),
+                                    sheetContext.getString(R.string.app_name),
+                                    AndroidIcon.createWithResource(sheetContext, R.drawable.ic_tile_assistant),
+                                    sheetContext.mainExecutor,
+                                ) { _ -> }
+                            } else {
+                                Toast.makeText(
+                                    sheetContext,
+                                    "Pull down Quick Settings, tap Edit, and drag UI Agent into your tiles.",
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                            }
+                        }
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .testTag("settings_quick_tile_row"),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.GridView,
+                        contentDescription = null,
+                        tint = colors.primaryInk,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.quick_tile_title),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = colors.primaryInk,
+                        )
+                        Text(
+                            text = stringResource(R.string.quick_tile_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.mutedInk,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = colors.mutedInk,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+
+                HorizontalDivider(thickness = 1.dp, color = colors.divider)
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .clickable {
+                            val accIntent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                            runCatching { sheetContext.startActivity(accIntent) }
+                                .onFailure {
+                                    runCatching { sheetContext.startActivity(Intent(Settings.ACTION_SETTINGS)) }
+                                }
+                        }
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .testTag("settings_accessibility_row"),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AccessibilityNew,
+                        contentDescription = null,
+                        tint = colors.primaryInk,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.system_accessibility_title),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = colors.primaryInk,
+                        )
+                        Text(
+                            text = stringResource(R.string.system_accessibility_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.mutedInk,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = colors.mutedInk,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = stringResource(R.string.assistant_over_apps_tip),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.mutedInk,
+            )
 
             Spacer(modifier = Modifier.height(20.dp))
             HorizontalDivider(thickness = 1.dp, color = colors.divider)
