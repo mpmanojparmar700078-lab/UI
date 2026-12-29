@@ -10,15 +10,18 @@ android {
         applicationId = "com.uiagent.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2.0"
+        versionCode = 4
+        versionName = "2.0.0"
     }
     signingConfigs {
         create("debugConfig") {
-            storeFile = file("${rootDir}/debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
+            val debugKey = file("${rootDir}/debug.keystore")
+            if (debugKey.exists()) {
+                storeFile = debugKey
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
         }
         create("release") {
             val keyPath = System.getenv("ANDROID_KEYSTORE_PATH")
@@ -32,7 +35,10 @@ android {
     }
     buildTypes {
         debug {
-            signingConfig = signingConfigs.getByName("debugConfig")
+            val debugKey = file("${rootDir}/debug.keystore")
+            if (debugKey.exists()) {
+                signingConfig = signingConfigs.getByName("debugConfig")
+            }
         }
         release {
             isMinifyEnabled = false

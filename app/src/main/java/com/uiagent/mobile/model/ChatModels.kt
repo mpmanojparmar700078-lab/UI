@@ -1,6 +1,10 @@
 package com.uiagent.mobile.model
 
 import androidx.compose.runtime.Immutable
+import com.uiagent.mobile.agent.ActionLogEntry
+import com.uiagent.mobile.agent.AgentRunStatus
+import com.uiagent.mobile.agent.DevicePermissionsStatus
+import com.uiagent.mobile.agent.GeminiModelOption
 import com.uiagent.mobile.ui.theme.AppThemeMode
 
 enum class MessageSender {
@@ -50,6 +54,7 @@ data class ChatMessage(
     val sender: MessageSender,
     val text: String,
     val bullets: List<String> = emptyList(),
+    val actionLogs: List<ActionLogEntry> = emptyList(),
     val time: String,
     val status: MessageStatus = MessageStatus.SENT,
     val attachment: ChatAttachment? = null,
@@ -86,9 +91,19 @@ data class ChatUiState(
     val isSending: Boolean = false,
     val isAttachmentTrayOpen: Boolean = false,
     val isListening: Boolean = false,
+    val partialVoiceText: String = "",
+    val voiceRmsLevel: Float = 0f,
     val speakingMessageId: String? = null,
     val autoSpeakReplies: Boolean = false,
+    val autoSendVoice: Boolean = true,
     val voiceLanguage: VoiceLanguage = VoiceLanguage.AUTO,
+    val modelOption: GeminiModelOption = GeminiModelOption.FLASH_35_LITE,
+    val confirmSensitiveActions: Boolean = true,
+    val maxAgentSteps: Int = 10,
+    val includeScreenContext: Boolean = true,
+    val activeForegroundApp: String = "",
+    val agentStatus: AgentRunStatus = AgentRunStatus(),
+    val permissions: DevicePermissionsStatus = DevicePermissionsStatus(),
     val pendingAttachment: ChatAttachment? = null,
     val isSettingsSheetOpen: Boolean = false,
     val isRecentChatsSheetOpen: Boolean = false,

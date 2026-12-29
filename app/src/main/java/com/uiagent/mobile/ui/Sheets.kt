@@ -20,20 +20,28 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import android.Manifest
 import android.app.StatusBarManager
 import android.content.ComponentName
 import android.content.Intent
 import android.graphics.drawable.Icon as AndroidIcon
+import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccessibilityNew
 import androidx.compose.material.icons.outlined.Assistant
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.BubbleChart
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -61,6 +69,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -71,6 +80,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.uiagent.mobile.R
 import com.uiagent.mobile.UiAgentTileService
+import com.uiagent.mobile.agent.DevicePermissionsStatus
+import com.uiagent.mobile.agent.GeminiModelOption
 import com.uiagent.mobile.model.ChatScoreSummary
 import com.uiagent.mobile.model.ChatThread
 import com.uiagent.mobile.model.MessageSender
@@ -102,7 +113,12 @@ private fun SheetDragHandle() {
 fun SettingsBottomSheet(
     themeMode: AppThemeMode,
     autoSpeakReplies: Boolean,
+    autoSendVoice: Boolean,
     voiceLanguage: VoiceLanguage,
+    modelOption: GeminiModelOption,
+    confirmSensitiveActions: Boolean,
+    maxAgentSteps: Int,
+    permissions: DevicePermissionsStatus,
     chatScore: ChatScoreSummary,
     configuredKeyCount: Int,
     threads: List<ChatThread>,
@@ -110,7 +126,13 @@ fun SettingsBottomSheet(
     onDismiss: () -> Unit,
     onSelectTheme: (AppThemeMode) -> Unit,
     onToggleAutoSpeak: (Boolean) -> Unit,
+    onToggleAutoSendVoice: (Boolean) -> Unit,
     onSelectVoiceLanguage: (VoiceLanguage) -> Unit,
+    onSelectModel: (GeminiModelOption) -> Unit,
+    onToggleConfirmSensitive: (Boolean) -> Unit,
+    onSelectMaxSteps: (Int) -> Unit,
+    onToggleFloatingBubble: (Boolean) -> Unit,
+    onRefreshPermissions: () -> Unit,
     onOpenRecentChats: () -> Unit,
     onSelectThread: (String) -> Unit,
     onNewChat: () -> Unit,
@@ -372,6 +394,43 @@ fun SettingsBottomSheet(
 
                 HorizontalDivider(thickness = 1.dp, color = colors.divider)
 
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .clickable { onToggleAutoSendVoice(!autoSendVoice) }
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .testTag("settings_auto_send_voice_row"),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.auto_send_voice_title),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = colors.primaryInk,
+                        )
+                        Text(
+                            text = stringResource(R.string.auto_send_voice_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.mutedInk,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Switch(
+                        checked = autoSendVoice,
+                        onCheckedChange = onToggleAutoSendVoice,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = colors.onAccent,
+                            checkedTrackColor = colors.accent,
+                            uncheckedThumbColor = colors.mutedInk,
+                            uncheckedTrackColor = colors.subtleSurface,
+                            uncheckedBorderColor = colors.divider,
+                        ),
+                    )
+                }
+
+                HorizontalDivider(thickness = 1.dp, color = colors.divider)
+
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -427,8 +486,15 @@ fun SettingsBottomSheet(
             Spacer(modifier = Modifier.height(20.dp))
             HorizontalDivider(thickness = 1.dp, color = colors.divider)
 
-            // Assistant & Accessibility shortcuts (use UI Agent over any app)
+            // Assistant & Phone Control Hub (live status + 1-tap enable)
             val sheetContext = LocalContext.current
+            val micLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestPermission()
+            ) { onRefreshPermissions() }
+            val notifLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestPermission()
+            ) { onRefreshPermissions() }
+
             SectionLabel(stringResource(R.string.assistant_access_section))
             Column(
                 modifier = Modifier
@@ -436,6 +502,136 @@ fun SettingsBottomSheet(
                     .clip(RoundedCornerShape(12.dp))
                     .border(1.dp, colors.divider, RoundedCornerShape(12.dp))
             ) {
+                // 1. Floating Assistant Orb (live toggle)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 58.dp)
+                        .clickable {
+                            if (!permissions.overlayGranted) {
+                                val overlayIntent = Intent(
+                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    Uri.parse("package:${sheetContext.packageName}"),
+                                )
+                                runCatching { sheetContext.startActivity(overlayIntent) }
+                            } else {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !permissions.notificationsGranted) {
+                                    notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                                onToggleFloatingBubble(!permissions.floatingBubbleRunning)
+                            }
+                        }
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .testTag("settings_floating_orb_row"),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.BubbleChart,
+                        contentDescription = null,
+                        tint = if (permissions.floatingBubbleRunning) colors.accent else colors.primaryInk,
+                        modifier = Modifier.size(19.dp),
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.floating_bubble_title),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = colors.primaryInk,
+                        )
+                        Text(
+                            text = stringResource(R.string.floating_bubble_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.mutedInk,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Switch(
+                        checked = permissions.floatingBubbleRunning,
+                        onCheckedChange = { enable ->
+                            if (enable && !permissions.overlayGranted) {
+                                val overlayIntent = Intent(
+                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    Uri.parse("package:${sheetContext.packageName}"),
+                                )
+                                runCatching { sheetContext.startActivity(overlayIntent) }
+                            } else {
+                                if (enable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !permissions.notificationsGranted) {
+                                    notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                                onToggleFloatingBubble(enable)
+                            }
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = colors.onAccent,
+                            checkedTrackColor = colors.accent,
+                            uncheckedThumbColor = colors.mutedInk,
+                            uncheckedTrackColor = colors.subtleSurface,
+                            uncheckedBorderColor = colors.divider,
+                        ),
+                    )
+                }
+
+                HorizontalDivider(thickness = 1.dp, color = colors.divider)
+
+                // 2. Screen Control (AccessibilityService)
+                PermissionStatusRow(
+                    icon = Icons.Outlined.AccessibilityNew,
+                    title = stringResource(R.string.screen_control_title),
+                    subtitle = stringResource(
+                        if (permissions.accessibilityEnabled) R.string.screen_control_enabled
+                        else R.string.screen_control_disabled
+                    ),
+                    granted = permissions.accessibilityEnabled,
+                    onClick = {
+                        val accIntent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                        runCatching { sheetContext.startActivity(accIntent) }
+                            .onFailure {
+                                runCatching { sheetContext.startActivity(Intent(Settings.ACTION_SETTINGS)) }
+                            }
+                    },
+                )
+
+                HorizontalDivider(thickness = 1.dp, color = colors.divider)
+
+                // 3. Display Over Other Apps permission
+                PermissionStatusRow(
+                    icon = Icons.Outlined.Layers,
+                    title = stringResource(R.string.overlay_permission_title),
+                    subtitle = stringResource(
+                        if (permissions.overlayGranted) R.string.overlay_permission_enabled
+                        else R.string.overlay_permission_disabled
+                    ),
+                    granted = permissions.overlayGranted,
+                    onClick = {
+                        val overlayIntent = Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:${sheetContext.packageName}"),
+                        )
+                        runCatching { sheetContext.startActivity(overlayIntent) }
+                    },
+                )
+
+                HorizontalDivider(thickness = 1.dp, color = colors.divider)
+
+                // 4. Microphone (Live Voice)
+                PermissionStatusRow(
+                    icon = Icons.Outlined.Mic,
+                    title = stringResource(R.string.mic_permission_title),
+                    subtitle = stringResource(
+                        if (permissions.micGranted) R.string.mic_permission_enabled
+                        else R.string.mic_permission_disabled
+                    ),
+                    granted = permissions.micGranted,
+                    onClick = {
+                        if (!permissions.micGranted) {
+                            micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    },
+                )
+
+                HorizontalDivider(thickness = 1.dp, color = colors.divider)
+
+                // 5. Default digital assistant
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -480,6 +676,7 @@ fun SettingsBottomSheet(
 
                 HorizontalDivider(thickness = 1.dp, color = colors.divider)
 
+                // 6. Quick Settings Tile
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -531,50 +728,6 @@ fun SettingsBottomSheet(
                         modifier = Modifier.size(20.dp),
                     )
                 }
-
-                HorizontalDivider(thickness = 1.dp, color = colors.divider)
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 56.dp)
-                        .clickable {
-                            val accIntent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                            runCatching { sheetContext.startActivity(accIntent) }
-                                .onFailure {
-                                    runCatching { sheetContext.startActivity(Intent(Settings.ACTION_SETTINGS)) }
-                                }
-                        }
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
-                        .testTag("settings_accessibility_row"),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.AccessibilityNew,
-                        contentDescription = null,
-                        tint = colors.primaryInk,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.system_accessibility_title),
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = colors.primaryInk,
-                        )
-                        Text(
-                            text = stringResource(R.string.system_accessibility_subtitle),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.mutedInk,
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        tint = colors.mutedInk,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
             }
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -583,6 +736,95 @@ fun SettingsBottomSheet(
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.mutedInk,
             )
+
+            Spacer(modifier = Modifier.height(20.dp))
+            HorizontalDivider(thickness = 1.dp, color = colors.divider)
+
+            // Agent Behavior settings
+            SectionLabel(stringResource(R.string.agent_controls_section))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .border(1.dp, colors.divider, RoundedCornerShape(12.dp))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .clickable { onToggleConfirmSensitive(!confirmSensitiveActions) }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.confirm_sensitive_title),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = colors.primaryInk,
+                        )
+                        Text(
+                            text = stringResource(R.string.confirm_sensitive_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.mutedInk,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Switch(
+                        checked = confirmSensitiveActions,
+                        onCheckedChange = onToggleConfirmSensitive,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = colors.onAccent,
+                            checkedTrackColor = colors.accent,
+                            uncheckedThumbColor = colors.mutedInk,
+                            uncheckedTrackColor = colors.subtleSurface,
+                            uncheckedBorderColor = colors.divider,
+                        ),
+                    )
+                }
+
+                HorizontalDivider(thickness = 1.dp, color = colors.divider)
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.max_steps_title),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.primaryInk,
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        listOf(5, 10, 15).forEach { steps ->
+                            val selected = maxAgentSteps == steps
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 44.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (selected) colors.settingsHighlightSurface else colors.subtleSurface)
+                                    .border(
+                                        width = if (selected) 1.5.dp else 1.dp,
+                                        color = if (selected) colors.accent else colors.divider,
+                                        shape = RoundedCornerShape(10.dp),
+                                    )
+                                    .clickable { onSelectMaxSteps(steps) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "$steps steps",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (selected) colors.accent else colors.primaryInk,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
 
             Spacer(modifier = Modifier.height(20.dp))
             HorizontalDivider(thickness = 1.dp, color = colors.divider)
@@ -747,6 +989,70 @@ fun SettingsBottomSheet(
 
                 HorizontalDivider(thickness = 1.dp, color = colors.divider)
 
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Outlined.AutoAwesome,
+                            contentDescription = null,
+                            tint = colors.accent,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.model_selector_title),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.primaryInk,
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        GeminiModelOption.entries.forEach { opt ->
+                            val selected = modelOption == opt
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (selected) colors.settingsHighlightSurface else colors.subtleSurface)
+                                    .border(
+                                        width = if (selected) 1.5.dp else 1.dp,
+                                        color = if (selected) colors.accent else colors.divider,
+                                        shape = RoundedCornerShape(10.dp),
+                                    )
+                                    .clickable { onSelectModel(opt) }
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = opt.label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (selected) colors.accent else colors.primaryInk,
+                                    )
+                                    Text(
+                                        text = opt.subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.mutedInk,
+                                    )
+                                }
+                                if (selected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = colors.accent,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(thickness = 1.dp, color = colors.divider)
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -861,6 +1167,65 @@ private fun SectionLabel(text: String) {
         color = ChatTheme.colors.mutedInk,
         modifier = Modifier.padding(top = 16.dp, bottom = 10.dp),
     )
+}
+
+@Composable
+private fun PermissionStatusRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    granted: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = ChatTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 58.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (granted) Color(0xFF10B981) else colors.primaryInk,
+            modifier = Modifier.size(19.dp),
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = colors.primaryInk,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.mutedInk,
+            )
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Box(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(
+                    if (granted) Color(0x2610B981) else colors.subtleSurface
+                )
+                .border(
+                    width = 1.dp,
+                    color = if (granted) Color(0xFF10B981) else colors.divider,
+                    shape = CircleShape,
+                )
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+        ) {
+            Text(
+                text = if (granted) "ON" else "Enable",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (granted) Color(0xFF10B981) else colors.accent,
+            )
+        }
+    }
 }
 
 @Composable

@@ -1,8 +1,13 @@
 package com.uiagent.mobile
 
 import android.app.Application
+import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.uiagent.mobile.agent.AgentOrchestrator
+import com.uiagent.mobile.agent.AgentRunStatus
+import com.uiagent.mobile.agent.AssistantAccessibilityService
+import com.uiagent.mobile.agent.GeminiModelOption
 import com.uiagent.mobile.data.ChatRepository
 import com.uiagent.mobile.model.ChatAttachment
 import com.uiagent.mobile.model.ChatMessage
@@ -13,9 +18,12 @@ import com.uiagent.mobile.model.MessageRating
 import com.uiagent.mobile.model.MessageSender
 import com.uiagent.mobile.model.MessageStatus
 import com.uiagent.mobile.model.VoiceLanguage
+import com.uiagent.mobile.overlay.FloatingBubbleService
 import com.uiagent.mobile.ui.theme.AppThemeMode
+import com.uiagent.mobile.voice.VoiceInputManager
 import com.uiagent.mobile.voice.VoiceOutputManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -29,11 +37,16 @@ import java.util.UUID
 
 class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val repository = ChatRepository(application.applicationContext)
-    private val voiceOutput = VoiceOutputManager(application.applicationContext)
+    private val appContext = application.applicationContext
+    private val repository = ChatRepository(appContext)
+    private val voiceOutput = VoiceOutputManager(appContext)
+    private val voiceInput = VoiceInputManager(appContext)
+    private val orchestrator = AgentOrchestrator(appContext, repository)
     private val timeFormat = SimpleDateFormat("h:mm a", Locale.getDefault())
     private val defaultGreeting = application.getString(R.string.initial_greeting)
     private val newChatTitle = application.getString(R.string.new_chat_title)
+
+    private var activeAgentJob: Job? = null
 
     private val _uiState = MutableStateFlow(ChatUiState())
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
@@ -41,24 +54,36 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     init {
         val savedTheme = repository.loadThemeMode()
         val savedAutoSpeak = repository.loadAutoSpeakReplies()
+        val savedAutoSendVoice = repository.loadAutoSendVoice()
+        val savedConfirmSensitive = repository.loadConfirmSensitiveActions()
+        val savedMaxSteps = repository.loadMaxAgentSteps()
+        val savedModel = repository.loadModelOption()
         val savedVoiceLang = repository.loadVoiceLanguage()
         val savedThreads = repository.loadThreads()
         val initialThreads = if (savedThreads.isEmpty()) listOf(createEmptyThread()) else savedThreads
         val activeId = initialThreads.first().id
         val keyCount = repository.configuredKeyCount()
+        val perms = orchestrator.getPermissionsStatus(FloatingBubbleService.isRunning.value)
+
         _uiState.value = ChatUiState(
             threads = initialThreads,
             activeThreadId = activeId,
             themeMode = savedTheme,
             autoSpeakReplies = savedAutoSpeak,
+            autoSendVoice = savedAutoSendVoice,
+            confirmSensitiveActions = savedConfirmSensitive,
+            maxAgentSteps = savedMaxSteps,
+            modelOption = savedModel,
             voiceLanguage = savedVoiceLang,
             configuredKeyCount = keyCount,
+            permissions = perms,
             isApiKeysDialogOpen = false,
             chatScore = computeChatScore(initialThreads),
         )
         if (savedThreads.isEmpty()) {
             repository.saveThreads(initialThreads)
         }
+
         viewModelScope.launch {
             voiceOutput.speakingMessageId.collect { msgId ->
                 _uiState.update { it.copy(speakingMessageId = msgId) }
@@ -72,18 +97,89 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+        viewModelScope.launch {
+            voiceInput.isListening.collect { listening ->
+                _uiState.update { it.copy(isListening = listening) }
+            }
+        }
+        viewModelScope.launch {
+            voiceInput.partialText.collect { partial ->
+                _uiState.update { it.copy(partialVoiceText = partial) }
+            }
+        }
+        viewModelScope.launch {
+            voiceInput.rmsLevel.collect { rms ->
+                _uiState.update { it.copy(voiceRmsLevel = rms) }
+            }
+        }
+        viewModelScope.launch {
+            AssistantAccessibilityService.isConnected.collect {
+                refreshPermissions()
+            }
+        }
+        viewModelScope.launch {
+            AssistantAccessibilityService.foregroundPackage.collect { pkg ->
+                val label = AssistantAccessibilityService.instance?.resolveAppLabel(pkg)
+                    ?: pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+                _uiState.update { it.copy(activeForegroundApp = if (pkg.isBlank()) "" else label) }
+            }
+        }
+        viewModelScope.launch {
+            FloatingBubbleService.isRunning.collect { running ->
+                refreshPermissions(bubbleOverride = running)
+            }
+        }
+        viewModelScope.launch {
+            AgentOrchestrator.sharedStatus.collect { status ->
+                _uiState.update { it.copy(agentStatus = status) }
+            }
+        }
     }
 
-    fun sendMessage(rawText: String, speakReply: Boolean = false): Boolean {
+    fun refreshOnResume() {
+        refreshPermissions()
+        if (!_uiState.value.isSending) {
+            val savedThreads = repository.loadThreads()
+            if (savedThreads.isNotEmpty()) {
+                val activeId = _uiState.value.activeThreadId
+                val nextActive = if (savedThreads.any { it.id == activeId }) activeId else savedThreads.first().id
+                _uiState.update {
+                    it.copy(
+                        threads = savedThreads,
+                        activeThreadId = nextActive,
+                        configuredKeyCount = repository.configuredKeyCount(),
+                        chatScore = computeChatScore(savedThreads),
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshPermissions(bubbleOverride: Boolean? = null) {
+        val bubble = bubbleOverride ?: FloatingBubbleService.isRunning.value
+        val perms = orchestrator.getPermissionsStatus(bubble)
+        _uiState.update { it.copy(permissions = perms) }
+    }
+
+    fun sendMessage(
+        rawText: String,
+        speakReply: Boolean = false,
+        onExternalHandoff: () -> Unit = {},
+    ): Boolean {
         val state = _uiState.value
         val trimmed = rawText.trim()
         val attachment = state.pendingAttachment
         if ((trimmed.isEmpty() && attachment == null) || state.isSending) return false
 
-        if (repository.configuredKeyCount() == 0) {
+        // Allow unambiguous fast commands even without API key; otherwise prompt for key
+        val isLikelySimpleLocal = isQuickLocalCandidate(trimmed)
+        if (!isLikelySimpleLocal && repository.configuredKeyCount() == 0) {
             _uiState.update { it.copy(isApiKeysDialogOpen = true, errorBanner = null) }
             return false
         }
+
+        voiceInput.stop()
+        voiceOutput.stop()
 
         val activeThread = state.activeThread ?: createEmptyThread()
         val now = currentTimeLabel()
@@ -110,6 +206,17 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val updatedThreads = replaceOrPrependThread(state.threads, updatedThread)
         repository.saveThreads(updatedThreads)
 
+        val initialRunStatus = AgentRunStatus(
+            isRunning = true,
+            goal = trimmed,
+            currentStepText = "Thinking...",
+            stepNumber = 1,
+            maxSteps = state.maxAgentSteps,
+            logs = emptyList(),
+        )
+        AgentOrchestrator.updateSharedStatus(initialRunStatus)
+        AgentOrchestrator.registerStopHandler { stopAgentTask() }
+
         _uiState.update {
             it.copy(
                 threads = updatedThreads,
@@ -118,23 +225,57 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 isAttachmentTrayOpen = false,
                 pendingAttachment = null,
                 errorBanner = null,
+                agentStatus = initialRunStatus,
                 chatScore = computeChatScore(updatedThreads),
             )
         }
 
         val historySnapshot = updatedThread.messages
-        viewModelScope.launch {
+        val includeScreen = state.includeScreenContext
+        val maxSteps = state.maxAgentSteps
+        val confirmSensitive = state.confirmSensitiveActions
+
+        activeAgentJob = viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching { repository.askGemini(historySnapshot) }
+                runCatching {
+                    orchestrator.runGoal(
+                        userGoal = trimmed,
+                        history = historySnapshot,
+                        includeScreenContext = includeScreen,
+                        maxSteps = maxSteps,
+                        confirmSensitiveActions = confirmSensitive,
+                        onStatusUpdate = { stepText, stepNumber, logs ->
+                            val next = AgentRunStatus(
+                                isRunning = true,
+                                goal = trimmed,
+                                currentStepText = stepText,
+                                stepNumber = stepNumber,
+                                maxSteps = maxSteps,
+                                logs = logs,
+                            )
+                            AgentOrchestrator.updateSharedStatus(next)
+                        },
+                        onExternalHandoff = {
+                            viewModelScope.launch(Dispatchers.Main) {
+                                onExternalHandoff()
+                            }
+                        },
+                    )
+                }
             }
+
+            AgentOrchestrator.registerStopHandler(null)
+            AgentOrchestrator.updateSharedStatus(AgentRunStatus())
+
             result.fold(
-                onSuccess = { replyRaw ->
-                    val parsed = ChatRepository.parseReply(replyRaw)
+                onSuccess = { outcome ->
+                    val parsed = ChatRepository.parseReply(outcome.replyText)
                     val replyMsg = ChatMessage(
                         id = UUID.randomUUID().toString(),
                         sender = MessageSender.ASSISTANT,
                         text = parsed.intro,
                         bullets = parsed.bullets,
+                        actionLogs = outcome.actionLogs,
                         time = currentTimeLabel(),
                         status = MessageStatus.READ,
                     )
@@ -164,14 +305,77 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     updateThreadMessages(updatedThread.id) { it + errorMsg }
                     _uiState.update { it.copy(isSending = false, errorBanner = message) }
-                }
+                },
             )
         }
         return true
     }
 
+    private fun isQuickLocalCandidate(text: String): Boolean {
+        val t = text.trim().lowercase()
+        val quickTerms = listOf(
+            "torch on", "torch off", "flashlight on", "flashlight off",
+            "volume up", "volume down", "mute", "battery", "battery kitni hai",
+            "home", "back", "screenshot", "notifications", "recents",
+        )
+        return t in quickTerms ||
+            t.startsWith("open ") ||
+            t.endsWith(" kholo") ||
+            t.endsWith(" open karo")
+    }
+
+    fun stopAgentTask() {
+        orchestrator.requestCancel()
+        activeAgentJob?.cancel()
+        activeAgentJob = null
+        AgentOrchestrator.registerStopHandler(null)
+        AgentOrchestrator.updateSharedStatus(AgentRunStatus())
+        _uiState.update { it.copy(isSending = false) }
+    }
+
+    fun startLiveVoice(
+        onFinalResult: (String) -> Unit,
+        onFallbackNeeded: () -> Unit,
+    ) {
+        voiceOutput.stop()
+        val langTag = _uiState.value.voiceLanguage.bcp47 ?: Locale.getDefault().toLanguageTag()
+        val started = voiceInput.startListening(
+            languageTag = langTag,
+            onFinalResult = { spoken ->
+                onFinalResult(spoken)
+            },
+            onError = { err ->
+                showInfoMessage(err)
+            },
+        )
+        if (!started) {
+            onFallbackNeeded()
+        }
+    }
+
+    fun stopLiveVoice() {
+        voiceInput.stop()
+    }
+
+    fun toggleFloatingBubble(enable: Boolean): Boolean {
+        if (enable) {
+            if (!Settings.canDrawOverlays(appContext)) {
+                showInfoMessage("Please grant 'Display over other apps' permission first.")
+                return false
+            }
+            FloatingBubbleService.start(appContext)
+            refreshPermissions(bubbleOverride = true)
+            return true
+        } else {
+            FloatingBubbleService.stop(appContext)
+            refreshPermissions(bubbleOverride = false)
+            return true
+        }
+    }
+
     fun startNewChat() {
         voiceOutput.stop()
+        voiceInput.stop()
         val current = _uiState.value
         val existingEmpty = current.threads.firstOrNull { thread ->
             thread.messages.none { it.sender == MessageSender.USER }
@@ -296,6 +500,31 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(autoSpeakReplies = enabled) }
     }
 
+    fun setAutoSendVoice(enabled: Boolean) {
+        repository.saveAutoSendVoice(enabled)
+        _uiState.update { it.copy(autoSendVoice = enabled) }
+    }
+
+    fun setConfirmSensitiveActions(enabled: Boolean) {
+        repository.saveConfirmSensitiveActions(enabled)
+        _uiState.update { it.copy(confirmSensitiveActions = enabled) }
+    }
+
+    fun setMaxAgentSteps(steps: Int) {
+        val safe = steps.coerceIn(5, 15)
+        repository.saveMaxAgentSteps(safe)
+        _uiState.update { it.copy(maxAgentSteps = safe) }
+    }
+
+    fun setModelOption(option: GeminiModelOption) {
+        repository.saveModelOption(option)
+        _uiState.update { it.copy(modelOption = option) }
+    }
+
+    fun setIncludeScreenContext(include: Boolean) {
+        _uiState.update { it.copy(includeScreenContext = include) }
+    }
+
     fun setVoiceLanguage(language: VoiceLanguage) {
         repository.saveVoiceLanguage(language)
         _uiState.update { it.copy(voiceLanguage = language) }
@@ -353,11 +582,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        voiceInput.release()
         voiceOutput.release()
         super.onCleared()
     }
 
     fun setSettingsSheetOpen(open: Boolean) {
+        if (open) refreshPermissions()
         _uiState.update { it.copy(isSettingsSheetOpen = open) }
     }
 

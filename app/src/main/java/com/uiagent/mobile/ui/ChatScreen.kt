@@ -1,7 +1,9 @@
 package com.uiagent.mobile.ui
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.speech.RecognizerIntent
@@ -52,7 +54,10 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Settings
@@ -66,6 +71,7 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.ThumbUp
@@ -86,6 +92,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -102,9 +109,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.uiagent.mobile.ChatViewModel
 import com.uiagent.mobile.R
+import com.uiagent.mobile.agent.ActionLogEntry
 import com.uiagent.mobile.model.AttachmentType
 import com.uiagent.mobile.model.ChatAttachment
 import com.uiagent.mobile.model.ChatMessage
@@ -157,9 +166,9 @@ fun ChatScreen(viewModel: ChatViewModel) {
         }
     }
 
-    // Zero-permission system speech recognition intent
+    // Voice input: live SpeechRecognizer with graceful RecognizerIntent fallback
     val voiceUnavailableMessage = stringResource(R.string.voice_unavailable)
-    val speechLauncher = rememberLauncherForActivityResult(
+    val fallbackSpeechLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
         viewModel.setListening(false)
@@ -167,10 +176,56 @@ fun ChatScreen(viewModel: ChatViewModel) {
             val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
             val spoken = matches?.firstOrNull()?.trim().orEmpty()
             if (spoken.isNotEmpty()) {
-                draftText = if (draftText.isBlank()) spoken else "$draftText $spoken"
-                lastInputWasVoice = true
+                if (state.autoSendVoice) {
+                    viewModel.sendMessage(spoken, speakReply = true)
+                    draftText = ""
+                    lastInputWasVoice = false
+                } else {
+                    draftText = if (draftText.isBlank()) spoken else "$draftText $spoken"
+                    lastInputWasVoice = true
+                }
             }
         }
+    }
+
+    val launchFallbackVoice = {
+        val langTag = state.voiceLanguage.bcp47 ?: Locale.getDefault().toLanguageTag()
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langTag)
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your command")
+        }
+        try {
+            viewModel.setListening(true)
+            fallbackSpeechLauncher.launch(intent)
+        } catch (_: Exception) {
+            viewModel.setListening(false)
+            viewModel.showInfoMessage(voiceUnavailableMessage)
+        }
+    }
+
+    val startLiveVoice = {
+        viewModel.startLiveVoice(
+            onFinalResult = { spoken ->
+                if (state.autoSendVoice) {
+                    viewModel.sendMessage(spoken, speakReply = true)
+                    draftText = ""
+                    lastInputWasVoice = false
+                } else {
+                    draftText = if (draftText.isBlank()) spoken else "$draftText $spoken"
+                    lastInputWasVoice = true
+                }
+            },
+            onFallbackNeeded = launchFallbackVoice,
+        )
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.refreshPermissions()
+        if (granted) startLiveVoice() else launchFallbackVoice()
     }
 
     LaunchedEffect(messages.size, state.isSending, isImeOpen) {
@@ -220,6 +275,13 @@ fun ChatScreen(viewModel: ChatViewModel) {
                 lastInputWasVoice = false
                 viewModel.startNewChat()
             },
+        )
+
+        // Compact live Assistant status strip (Screen Control & Floating Orb)
+        AssistantStatusStrip(
+            screenControlEnabled = state.permissions.accessibilityEnabled,
+            floatingOrbRunning = state.permissions.floatingBubbleRunning,
+            onTap = { viewModel.setSettingsSheetOpen(true) },
         )
 
         // Optional inline error notice (quiet unboxed row)
@@ -293,11 +355,10 @@ fun ChatScreen(viewModel: ChatViewModel) {
 
             if (state.isSending) {
                 item(key = "sending_indicator") {
-                    Text(
-                        text = "Replying…",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.mutedInk,
-                        modifier = Modifier.padding(top = 2.dp, bottom = 4.dp),
+                    LiveAgentProgressCard(
+                        stepText = state.agentStatus.currentStepText.ifBlank { "Thinking..." },
+                        logs = state.agentStatus.logs,
+                        onStop = { viewModel.stopAgentTask() },
                     )
                 }
             }
@@ -380,28 +441,21 @@ fun ChatScreen(viewModel: ChatViewModel) {
                 isSending = state.isSending,
                 isTrayOpen = state.isAttachmentTrayOpen,
                 isListening = state.isListening,
+                partialVoiceText = state.partialVoiceText,
                 onToggleTray = { viewModel.toggleAttachmentTray() },
                 onSend = sendCurrentDraft,
                 onVoiceClick = {
                     if (state.isListening) {
-                        viewModel.setListening(false)
+                        viewModel.stopLiveVoice()
                     } else {
-                        val langTag = state.voiceLanguage.bcp47 ?: Locale.getDefault().toLanguageTag()
-                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                            putExtra(
-                                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-                            )
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langTag)
-                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your message")
-                        }
-                        try {
-                            viewModel.setListening(true)
-                            speechLauncher.launch(intent)
-                        } catch (_: Exception) {
-                            viewModel.setListening(false)
-                            viewModel.showInfoMessage(voiceUnavailableMessage)
+                        val granted = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.RECORD_AUDIO,
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (granted) {
+                            startLiveVoice()
+                        } else {
+                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         }
                     }
                 },
@@ -414,7 +468,12 @@ fun ChatScreen(viewModel: ChatViewModel) {
         SettingsBottomSheet(
             themeMode = state.themeMode,
             autoSpeakReplies = state.autoSpeakReplies,
+            autoSendVoice = state.autoSendVoice,
             voiceLanguage = state.voiceLanguage,
+            modelOption = state.modelOption,
+            confirmSensitiveActions = state.confirmSensitiveActions,
+            maxAgentSteps = state.maxAgentSteps,
+            permissions = state.permissions,
             chatScore = state.chatScore,
             configuredKeyCount = state.configuredKeyCount,
             threads = state.threads,
@@ -422,7 +481,13 @@ fun ChatScreen(viewModel: ChatViewModel) {
             onDismiss = { viewModel.setSettingsSheetOpen(false) },
             onSelectTheme = { viewModel.setThemeMode(it) },
             onToggleAutoSpeak = { viewModel.setAutoSpeakReplies(it) },
+            onToggleAutoSendVoice = { viewModel.setAutoSendVoice(it) },
             onSelectVoiceLanguage = { viewModel.setVoiceLanguage(it) },
+            onSelectModel = { viewModel.setModelOption(it) },
+            onToggleConfirmSensitive = { viewModel.setConfirmSensitiveActions(it) },
+            onSelectMaxSteps = { viewModel.setMaxAgentSteps(it) },
+            onToggleFloatingBubble = { enable -> viewModel.toggleFloatingBubble(enable) },
+            onRefreshPermissions = { viewModel.refreshPermissions() },
             onOpenRecentChats = {
                 viewModel.setSettingsSheetOpen(false)
                 viewModel.setRecentChatsSheetOpen(true)
@@ -691,6 +756,11 @@ private fun IncomingMessageItem(
             ),
         horizontalAlignment = Alignment.Start,
     ) {
+        if (message.actionLogs.isNotEmpty()) {
+            ActionLogList(logs = message.actionLogs)
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+
         if (message.text.isNotBlank()) {
             Text(
                 text = message.text,
@@ -885,6 +955,7 @@ private fun MessageComposer(
     isSending: Boolean,
     isTrayOpen: Boolean,
     isListening: Boolean,
+    partialVoiceText: String,
     onToggleTray: () -> Unit,
     onSend: () -> Unit,
     onVoiceClick: () -> Unit,
@@ -985,7 +1056,11 @@ private fun MessageComposer(
                 ) {
                     if (value.isEmpty()) {
                         Text(
-                            text = if (isListening) "Listening…" else stringResource(R.string.composer_placeholder),
+                            text = if (isListening) {
+                                partialVoiceText.ifBlank { "Sun raha hoon… boliye" }
+                            } else {
+                                stringResource(R.string.composer_placeholder)
+                            },
                             style = MaterialTheme.typography.bodyLarge,
                             color = if (isListening) colors.listening else colors.mutedInk,
                             maxLines = 1,
@@ -1094,3 +1169,170 @@ private fun queryDisplayName(context: android.content.Context, uri: Uri): String
     } catch (_: Exception) {
         null
     }
+
+@Composable
+private fun AssistantStatusStrip(
+    screenControlEnabled: Boolean,
+    floatingOrbRunning: Boolean,
+    onTap: () -> Unit,
+) {
+    val colors = ChatTheme.colors
+    val allReady = screenControlEnabled && floatingOrbRunning
+    val statusText = when {
+        allReady -> "Screen Control ON · Floating Orb Active"
+        screenControlEnabled -> "Screen Control ON · Tap to enable Floating Orb"
+        floatingOrbRunning -> "Floating Orb Active · Tap to enable Screen Control"
+        else -> "Setup Screen Control & Floating Orb in Settings"
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(if (colors.useAmbientMesh) colors.glassSurface.copy(alpha = 0.55f) else colors.subtleSurface)
+            .clickable(onClick = onTap)
+            .padding(horizontal = 16.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(
+                    when {
+                        allReady -> Color(0xFF10B981)
+                        screenControlEnabled || floatingOrbRunning -> Color(0xFFF59E0B)
+                        else -> colors.mutedInk
+                    }
+                )
+        )
+        Icon(
+            imageVector = Icons.Outlined.AutoAwesome,
+            contentDescription = null,
+            tint = if (screenControlEnabled || floatingOrbRunning) colors.accent else colors.mutedInk,
+            modifier = Modifier.size(14.dp),
+        )
+        Text(
+            text = statusText,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (screenControlEnabled || floatingOrbRunning) colors.primaryInk else colors.mutedInk,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = if (allReady) "Manage" else "Enable",
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.accent,
+        )
+    }
+    HorizontalDivider(thickness = 1.dp, color = colors.divider)
+}
+
+@Composable
+private fun ActionLogList(logs: List<ActionLogEntry>) {
+    val colors = ChatTheme.colors
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        logs.forEach { entry ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(colors.subtleSurface)
+                    .border(1.dp, colors.divider, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+            ) {
+                Icon(
+                    imageVector = if (entry.success) Icons.Outlined.CheckCircle else Icons.Outlined.ErrorOutline,
+                    contentDescription = null,
+                    tint = if (entry.success) Color(0xFF10B981) else colors.danger,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = entry.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.primaryInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveAgentProgressCard(
+    stepText: String,
+    logs: List<ActionLogEntry>,
+    onStop: () -> Unit,
+) {
+    val colors = ChatTheme.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth(0.94f)
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (colors.useAmbientMesh) colors.glassSurface else colors.subtleSurface)
+            .border(
+                width = 1.dp,
+                brush = colors.borderOrRainbowBrush,
+                shape = RoundedCornerShape(16.dp),
+            )
+            .padding(14.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.AutoAwesome,
+                    contentDescription = null,
+                    tint = colors.accent,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = stepText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.primaryInk,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(colors.danger)
+                    .clickable(onClick = onStop)
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Stop,
+                    contentDescription = stringResource(R.string.stop_agent),
+                    tint = Color.White,
+                    modifier = Modifier.size(13.dp),
+                )
+                Text(
+                    text = stringResource(R.string.stop_agent),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                )
+            }
+        }
+        if (logs.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            ActionLogList(logs = logs.takeLast(4))
+        }
+    }
+}
+
