@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">UI Agent</string>
+    <string name="new_chat_title">New Chat</string>
+    <string name="settings_title">Settings</string>
+    <string name="recent_chats_title">Recent Chats</string>
+    <string name="composer_placeholder">Write a message...</string>
+    <string name="initial_greeting">Namaste! Main sirf chat assistant hoon. Koi file, shell ya device-control access enabled nahi hai.</string>
+    <string name="attachment_photo">Photo</string>
+    <string name="attachment_document">Document</string>
+    <string name="attachment_note">Note</string>
+    <string name="cd_settings">Open settings</string>
+    <string name="cd_new_chat">Start new chat</string>
+    <string name="cd_toggle_attachments">Toggle attachment tray</string>
+    <string name="cd_send_message">Send message</string>
+    <string name="cd_voice_input">Voice input</string>
+    <string name="cd_remove_attachment">Remove attachment</string>
+    <string name="cd_message_sent">Sent</string>
+    <string name="cd_message_read">Read</string>
+    <string name="cd_active_thread">Active chat</string>
+    <string name="cd_active_theme">Selected theme</string>
+    <string name="cd_delete_thread">Delete chat</string>
+    <string name="cd_helpful">Mark reply helpful</string>
+    <string name="cd_not_helpful">Mark reply not helpful</string>
+    <string name="api_keys_dialog_title">Gemini API keys</string>
+    <string name="api_keys_dialog_message">Keys is phone par encrypted save hongi. Kam se kam ek key add karein.</string>
+    <string name="note_dialog_title">Attach Note</string>
+    <string name="note_dialog_placeholder">Write a short note to include with your message...</string>
+    <string name="clear_chat_title">Clear current chat?</string>
+    <string name="clear_chat_message">This removes the messages in the active conversation.</string>
+    <string name="delete_all_title">Delete all chat history?</string>
+    <string name="delete_all_message">All saved conversations and ratings will be removed from this device.</string>
+    <string name="voice_unavailable">Voice input is not available on this device.</string>
+    <string name="cancel">Cancel</string>
+    <string name="save">Save</string>
+    <string name="attach">Attach</string>
+    <string name="clear">Clear</string>
+    <string name="delete">Delete</string>
+    <string name="chat_score_label">Chat Score</string>
+    <string name="appearance_label">Appearance</string>
+    <string name="api_keys_label">API Keys</string>
+    <string name="theme_daylight">Daylight</string>
+    <string name="theme_warm_paper">Warm Paper</string>
+    <string name="theme_night_slate">Night Slate</string>
+    <string name="theme_rainbow">Rainbow</string>
+</resources>

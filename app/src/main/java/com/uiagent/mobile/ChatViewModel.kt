@@ -1,0 +1,433 @@
+package com.uiagent.mobile
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.uiagent.mobile.data.ChatRepository
+import com.uiagent.mobile.model.ChatAttachment
+import com.uiagent.mobile.model.ChatMessage
+import com.uiagent.mobile.model.ChatScoreSummary
+import com.uiagent.mobile.model.ChatThread
+import com.uiagent.mobile.model.ChatUiState
+import com.uiagent.mobile.model.MessageRating
+import com.uiagent.mobile.model.MessageSender
+import com.uiagent.mobile.model.MessageStatus
+import com.uiagent.mobile.ui.theme.AppThemeMode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+
+class ChatViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val repository = ChatRepository(application.applicationContext)
+    private val timeFormat = SimpleDateFormat("h:mm a", Locale.getDefault())
+    private val defaultGreeting = application.getString(R.string.initial_greeting)
+    private val newChatTitle = application.getString(R.string.new_chat_title)
+
+    private val _uiState = MutableStateFlow(ChatUiState())
+    val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
+
+    init {
+        val savedTheme = repository.loadThemeMode()
+        val savedThreads = repository.loadThreads()
+        val initialThreads = if (savedThreads.isEmpty()) listOf(createEmptyThread()) else savedThreads
+        val activeId = initialThreads.first().id
+        val keyCount = repository.configuredKeyCount()
+        _uiState.value = ChatUiState(
+            threads = initialThreads,
+            activeThreadId = activeId,
+            themeMode = savedTheme,
+            configuredKeyCount = keyCount,
+            isApiKeysDialogOpen = false,
+            chatScore = computeChatScore(initialThreads),
+        )
+        if (savedThreads.isEmpty()) {
+            repository.saveThreads(initialThreads)
+        }
+    }
+
+    fun sendMessage(rawText: String): Boolean {
+        val state = _uiState.value
+        val trimmed = rawText.trim()
+        val attachment = state.pendingAttachment
+        if ((trimmed.isEmpty() && attachment == null) || state.isSending) return false
+
+        if (repository.configuredKeyCount() == 0) {
+            _uiState.update { it.copy(isApiKeysDialogOpen = true, errorBanner = null) }
+            return false
+        }
+
+        val activeThread = state.activeThread ?: createEmptyThread()
+        val now = currentTimeLabel()
+        val userMessage = ChatMessage(
+            id = UUID.randomUUID().toString(),
+            sender = MessageSender.USER,
+            text = trimmed.ifEmpty { attachment?.label.orEmpty() },
+            time = now,
+            status = MessageStatus.SENT,
+            attachment = attachment,
+        )
+
+        val updatedTitle = if (activeThread.title == newChatTitle) {
+            buildThreadTitle(userMessage.text)
+        } else {
+            activeThread.title
+        }
+
+        val updatedThread = activeThread.copy(
+            title = updatedTitle,
+            updatedAt = now,
+            messages = activeThread.messages + userMessage,
+        )
+        val updatedThreads = replaceOrPrependThread(state.threads, updatedThread)
+        repository.saveThreads(updatedThreads)
+
+        _uiState.update {
+            it.copy(
+                threads = updatedThreads,
+                activeThreadId = updatedThread.id,
+                isSending = true,
+                isAttachmentTrayOpen = false,
+                pendingAttachment = null,
+                errorBanner = null,
+                chatScore = computeChatScore(updatedThreads),
+            )
+        }
+
+        val historySnapshot = updatedThread.messages
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { repository.askGemini(historySnapshot) }
+            }
+            result.fold(
+                onSuccess = { replyRaw ->
+                    val parsed = ChatRepository.parseReply(replyRaw)
+                    val replyMsg = ChatMessage(
+                        id = UUID.randomUUID().toString(),
+                        sender = MessageSender.ASSISTANT,
+                        text = parsed.intro,
+                        bullets = parsed.bullets,
+                        time = currentTimeLabel(),
+                        status = MessageStatus.READ,
+                    )
+                    updateThreadMessages(updatedThread.id) { currentMessages ->
+                        currentMessages.map { msg ->
+                            if (msg.id == userMessage.id) msg.copy(status = MessageStatus.READ) else msg
+                        } + replyMsg
+                    }
+                    _uiState.update { it.copy(isSending = false) }
+                },
+                onFailure = { error ->
+                    val message = error.message ?: "Request failed"
+                    val errorMsg = ChatMessage(
+                        id = UUID.randomUUID().toString(),
+                        sender = MessageSender.SYSTEM,
+                        text = message,
+                        time = currentTimeLabel(),
+                        status = MessageStatus.READ,
+                    )
+                    updateThreadMessages(updatedThread.id) { it + errorMsg }
+                    _uiState.update { it.copy(isSending = false, errorBanner = message) }
+                }
+            )
+        }
+        return true
+    }
+
+    fun startNewChat() {
+        val current = _uiState.value
+        val existingEmpty = current.threads.firstOrNull { thread ->
+            thread.messages.none { it.sender == MessageSender.USER }
+        }
+        if (existingEmpty != null) {
+            _uiState.update {
+                it.copy(
+                    activeThreadId = existingEmpty.id,
+                    isRecentChatsSheetOpen = false,
+                    isSettingsSheetOpen = false,
+                    isAttachmentTrayOpen = false,
+                    pendingAttachment = null,
+                    errorBanner = null,
+                )
+            }
+            return
+        }
+        val fresh = createEmptyThread()
+        val updated = listOf(fresh) + current.threads
+        repository.saveThreads(updated)
+        _uiState.update {
+            it.copy(
+                threads = updated,
+                activeThreadId = fresh.id,
+                isRecentChatsSheetOpen = false,
+                isSettingsSheetOpen = false,
+                isAttachmentTrayOpen = false,
+                pendingAttachment = null,
+                errorBanner = null,
+                chatScore = computeChatScore(updated),
+            )
+        }
+    }
+
+    fun selectThread(threadId: String) {
+        _uiState.update {
+            it.copy(
+                activeThreadId = threadId,
+                isRecentChatsSheetOpen = false,
+                isSettingsSheetOpen = false,
+                isAttachmentTrayOpen = false,
+                pendingAttachment = null,
+                errorBanner = null,
+            )
+        }
+    }
+
+    fun deleteThread(threadId: String) {
+        val remaining = _uiState.value.threads.filterNot { it.id == threadId }
+        val finalThreads = if (remaining.isEmpty()) listOf(createEmptyThread()) else remaining
+        val nextActiveId = if (_uiState.value.activeThreadId == threadId) {
+            finalThreads.first().id
+        } else {
+            _uiState.value.activeThreadId
+        }
+        repository.saveThreads(finalThreads)
+        _uiState.update {
+            it.copy(
+                threads = finalThreads,
+                activeThreadId = nextActiveId,
+                chatScore = computeChatScore(finalThreads),
+            )
+        }
+    }
+
+    fun clearCurrentChat() {
+        val active = _uiState.value.activeThread ?: return
+        val reset = createEmptyThread(existingId = active.id)
+        val updated = replaceOrPrependThread(_uiState.value.threads, reset)
+        repository.saveThreads(updated)
+        _uiState.update {
+            it.copy(
+                threads = updated,
+                activeThreadId = reset.id,
+                errorBanner = null,
+                chatScore = computeChatScore(updated),
+            )
+        }
+    }
+
+    fun deleteAllHistory() {
+        val fresh = listOf(createEmptyThread())
+        repository.saveThreads(fresh)
+        _uiState.update {
+            it.copy(
+                threads = fresh,
+                activeThreadId = fresh.first().id,
+                errorBanner = null,
+                chatScore = computeChatScore(fresh),
+            )
+        }
+    }
+
+    fun rateMessage(messageId: String, rating: MessageRating) {
+        val activeId = _uiState.value.activeThreadId
+        updateThreadMessages(activeId) { messages ->
+            messages.map { msg ->
+                if (msg.id == messageId) {
+                    val toggled = if (msg.rating == rating) MessageRating.NONE else rating
+                    msg.copy(rating = toggled)
+                } else {
+                    msg
+                }
+            }
+        }
+    }
+
+    fun setThemeMode(mode: AppThemeMode) {
+        repository.saveThemeMode(mode)
+        _uiState.update { it.copy(themeMode = mode) }
+    }
+
+    fun toggleAttachmentTray() {
+        _uiState.update { it.copy(isAttachmentTrayOpen = !it.isAttachmentTrayOpen) }
+    }
+
+    fun closeAttachmentTray() {
+        _uiState.update { it.copy(isAttachmentTrayOpen = false) }
+    }
+
+    fun attachPending(attachment: ChatAttachment) {
+        _uiState.update {
+            it.copy(
+                pendingAttachment = attachment,
+                isAttachmentTrayOpen = false,
+                isNoteDialogOpen = false,
+            )
+        }
+    }
+
+    fun clearPendingAttachment() {
+        _uiState.update { it.copy(pendingAttachment = null) }
+    }
+
+    fun setListening(listening: Boolean) {
+        _uiState.update { it.copy(isListening = listening) }
+    }
+
+    fun setSettingsSheetOpen(open: Boolean) {
+        _uiState.update { it.copy(isSettingsSheetOpen = open) }
+    }
+
+    fun setRecentChatsSheetOpen(open: Boolean) {
+        _uiState.update { it.copy(isRecentChatsSheetOpen = open) }
+    }
+
+    fun setApiKeysDialogOpen(open: Boolean) {
+        _uiState.update { it.copy(isApiKeysDialogOpen = open) }
+    }
+
+    fun setNoteDialogOpen(open: Boolean) {
+        _uiState.update {
+            it.copy(
+                isNoteDialogOpen = open,
+                isAttachmentTrayOpen = if (open) false else it.isAttachmentTrayOpen,
+            )
+        }
+    }
+
+    fun loadApiKeys(): List<String> = repository.loadApiKeys()
+
+    fun saveApiKeys(keys: List<String>) {
+        repository.saveApiKeys(keys)
+        val count = repository.configuredKeyCount()
+        _uiState.update {
+            it.copy(
+                configuredKeyCount = count,
+                isApiKeysDialogOpen = false,
+                errorBanner = null,
+            )
+        }
+    }
+
+    fun dismissError() {
+        _uiState.update { it.copy(errorBanner = null) }
+    }
+
+    fun showInfoMessage(message: String) {
+        _uiState.update { it.copy(errorBanner = message) }
+    }
+
+    private fun updateThreadMessages(
+        threadId: String,
+        transform: (List<ChatMessage>) -> List<ChatMessage>,
+    ) {
+        _uiState.update { state ->
+            val target = state.threads.firstOrNull { it.id == threadId } ?: return@update state
+            val nextMessages = transform(target.messages)
+            val updatedThread = target.copy(
+                updatedAt = nextMessages.lastOrNull()?.time ?: target.updatedAt,
+                messages = nextMessages,
+            )
+            val updatedThreads = replaceOrPrependThread(state.threads, updatedThread)
+            repository.saveThreads(updatedThreads)
+            state.copy(
+                threads = updatedThreads,
+                chatScore = computeChatScore(updatedThreads),
+            )
+        }
+    }
+
+    private fun replaceOrPrependThread(
+        threads: List<ChatThread>,
+        updated: ChatThread,
+    ): List<ChatThread> {
+        val rest = threads.filterNot { it.id == updated.id }
+        return listOf(updated) + rest
+    }
+
+    private fun createEmptyThread(existingId: String? = null): ChatThread {
+        val now = currentTimeLabel()
+        return ChatThread(
+            id = existingId ?: UUID.randomUUID().toString(),
+            title = newChatTitle,
+            updatedAt = now,
+            dateLabel = "Today · $now",
+            messages = listOf(
+                ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    sender = MessageSender.ASSISTANT,
+                    text = defaultGreeting,
+                    time = now,
+                    status = MessageStatus.READ,
+                )
+            ),
+        )
+    }
+
+    private fun buildThreadTitle(firstText: String): String {
+        val singleLine = firstText.replace("\n", " ").trim()
+        return if (singleLine.length <= 32) singleLine else "${singleLine.take(31).trimEnd()}…"
+    }
+
+    private fun currentTimeLabel(): String = timeFormat.format(Date())
+
+    private fun computeChatScore(threads: List<ChatThread>): ChatScoreSummary {
+        val allMessages = threads.flatMap { it.messages }
+        val userMessages = allMessages.count { it.sender == MessageSender.USER }
+        val assistantMsgs = allMessages.filter {
+            it.sender == MessageSender.ASSISTANT && it.text != defaultGreeting
+        }
+        val assistantReplies = assistantMsgs.size
+        val totalWords = assistantMsgs.sumOf { msg ->
+            val introWords = msg.text.split(Regex("\\s+")).count { it.isNotBlank() }
+            val bulletWords = msg.bullets.sumOf { b -> b.split(Regex("\\s+")).count { it.isNotBlank() } }
+            introWords + bulletWords
+        }
+        val avgWords = if (assistantReplies > 0) totalWords / assistantReplies else 0
+        val helpful = assistantMsgs.count { it.rating == MessageRating.HELPFUL }
+        val notHelpful = assistantMsgs.count { it.rating == MessageRating.NOT_HELPFUL }
+        val activeThreads = threads.count { t -> t.messages.any { it.sender == MessageSender.USER } }
+
+        val rawScore = if (userMessages == 0) {
+            0
+        } else {
+            val engagementPoints = (userMessages * 8).coerceAtMost(45)
+            val continuityPoints = (activeThreads * 10).coerceAtMost(20)
+            val depthPoints = when {
+                avgWords >= 40 -> 20
+                avgWords >= 18 -> 14
+                avgWords >= 6 -> 8
+                else -> 4
+            }
+            val ratingPoints = (helpful * 8) - (notHelpful * 6)
+            (engagementPoints + continuityPoints + depthPoints + ratingPoints).coerceIn(10, 100)
+        }
+
+        val label = when {
+            rawScore == 0 -> "Starter"
+            rawScore >= 85 -> "Excellent"
+            rawScore >= 65 -> "Strong"
+            rawScore >= 40 -> "Active"
+            else -> "Warming up"
+        }
+
+        return ChatScoreSummary(
+            score = rawScore,
+            label = label,
+            totalMessages = userMessages + assistantReplies,
+            totalThreads = threads.size,
+            userMessages = userMessages,
+            assistantReplies = assistantReplies,
+            avgReplyWords = avgWords,
+            helpfulRatings = helpful,
+            notHelpfulRatings = notHelpful,
+        )
+    }
+}
