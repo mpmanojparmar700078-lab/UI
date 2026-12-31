@@ -53,7 +53,9 @@ class FloatingBubbleService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var windowManager: WindowManager
     private var bubbleView: View? = null
+    private var bubbleIconView: ImageView? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
+    private var dockedOnRight = true
     private var closeTargetView: View? = null
     private var closeTargetCircle: FrameLayout? = null
     private var closeTargetBg: GradientDrawable? = null
@@ -106,6 +108,7 @@ class FloatingBubbleService : Service() {
         removeCloseTarget()
         removeViewSafe(bubbleView)
         bubbleView = null
+        bubbleIconView = null
         removeViewSafe(statusPillView)
         statusPillView = null
         scope.cancel()
@@ -139,22 +142,12 @@ class FloatingBubbleService : Service() {
     }
 
     private fun buildNotification(): Notification {
-        val openIntent = PendingIntent.getActivity(
-            this,
-            10,
-            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
         val askIntent = PendingIntent.getActivity(
             this,
             11,
-            Intent(this, AssistantOverlayActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val stopIntent = PendingIntent.getService(
-            this,
-            12,
-            Intent(this, FloatingBubbleService::class.java).setAction(ACTION_STOP),
+            Intent(this, AssistantOverlayActivity::class.java)
+                .putExtra(AssistantOverlayActivity.EXTRA_AUTO_LISTEN, true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
@@ -166,35 +159,35 @@ class FloatingBubbleService : Service() {
             .setOngoing(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .addAction(0, "Open App", openIntent)
-            .addAction(0, getString(R.string.action_stop_bubble), stopIntent)
             .build()
     }
 
     @SuppressLint("ClickableViewAccessibility")
     private fun showBubble() {
         val sizePx = dp(56)
-        val iconSizePx = dp(26)
+        val peekPx = dp(26)
+        val tuckedOffsetPx = sizePx - peekPx
+        val iconSizePx = dp(22)
         val metrics = resources.displayMetrics
-        val marginPx = dp(10)
 
         val bg = GradientDrawable(
             GradientDrawable.Orientation.TL_BR,
             intArrayOf(
-                Color.parseColor("#EC4899"),
+                Color.parseColor("#22D3EE"),
+                Color.parseColor("#3B82F6"),
                 Color.parseColor("#8B5CF6"),
-                Color.parseColor("#2563EB"),
-                Color.parseColor("#0D9488"),
+                Color.parseColor("#EC4899"),
             ),
         ).apply {
             shape = GradientDrawable.OVAL
-            setStroke(dp(2), Color.parseColor("#AAFFFFFF"))
+            setStroke(dp(2), Color.parseColor("#CCFFFFFF"))
         }
         bubbleBgDrawable = bg
 
         val container = FrameLayout(this).apply {
             background = bg
-            elevation = dp(8).toFloat()
+            elevation = dp(10).toFloat()
+            alpha = IDLE_ORB_ALPHA
             contentDescription = getString(R.string.ask_ui_agent)
         }
 
@@ -202,10 +195,14 @@ class FloatingBubbleService : Service() {
             setImageResource(R.drawable.ic_orb_assistant)
             scaleType = ImageView.ScaleType.FIT_CENTER
         }
+        bubbleIconView = icon
         container.addView(
             icon,
             FrameLayout.LayoutParams(iconSizePx, iconSizePx, Gravity.CENTER),
         )
+
+        dockedOnRight = true
+        applyIconPeekOffset(docked = true, onRight = true)
 
         val params = WindowManager.LayoutParams(
             sizePx,
@@ -216,8 +213,8 @@ class FloatingBubbleService : Service() {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = metrics.widthPixels - sizePx - marginPx
-            y = (metrics.heightPixels * 0.42f).toInt()
+            x = metrics.widthPixels - peekPx
+            y = (metrics.heightPixels * 0.44f).toInt()
         }
 
         var initialX = 0
@@ -237,7 +234,7 @@ class FloatingBubbleService : Service() {
                     initialTouchY = event.rawY
                     moved = false
                     overCloseTarget = false
-                    container.animate().scaleX(0.92f).scaleY(0.92f).setDuration(90).start()
+                    container.animate().alpha(1f).scaleX(0.95f).scaleY(0.95f).setDuration(90).start()
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -245,9 +242,10 @@ class FloatingBubbleService : Service() {
                     val dy = (event.rawY - initialTouchY).toInt()
                     if (!moved && (abs(dx) > dp(6) || abs(dy) > dp(6))) {
                         moved = true
+                        applyIconPeekOffset(docked = false, onRight = dockedOnRight)
                         showCloseTarget()
                     }
-                    params.x = (initialX + dx).coerceIn(0, (metrics.widthPixels - sizePx).coerceAtLeast(0))
+                    params.x = (initialX + dx).coerceIn(-tuckedOffsetPx, (metrics.widthPixels - peekPx).coerceAtLeast(0))
                     params.y = (initialY + dy).coerceIn(dp(24), (metrics.heightPixels - sizePx - dp(16)).coerceAtLeast(dp(24)))
                     runCatching { windowManager.updateViewLayout(container, params) }
 
@@ -260,7 +258,7 @@ class FloatingBubbleService : Service() {
                                 triggerHaptic(durationMs = 18L)
                                 container.animate().scaleX(0.84f).scaleY(0.84f).setDuration(110).start()
                             } else {
-                                container.animate().scaleX(0.92f).scaleY(0.92f).setDuration(110).start()
+                                container.animate().scaleX(0.95f).scaleY(0.95f).setDuration(110).start()
                             }
                         }
                     }
@@ -271,16 +269,29 @@ class FloatingBubbleService : Service() {
                         dismissBubbleAndStop(container)
                     } else {
                         hideCloseTarget()
-                        container.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
                         if (!moved) {
+                            container.animate()
+                                .alpha(IDLE_ORB_ALPHA)
+                                .scaleX(1f)
+                                .scaleY(1f)
+                                .setDuration(150)
+                                .start()
                             openAssistantOverlay()
                         } else {
                             val centerX = params.x + sizePx / 2
-                            val targetX = if (centerX < metrics.widthPixels / 2) {
-                                marginPx
+                            dockedOnRight = centerX >= metrics.widthPixels / 2
+                            val targetX = if (dockedOnRight) {
+                                metrics.widthPixels - peekPx
                             } else {
-                                (metrics.widthPixels - sizePx - marginPx).coerceAtLeast(marginPx)
+                                -tuckedOffsetPx
                             }
+                            applyIconPeekOffset(docked = true, onRight = dockedOnRight)
+                            container.animate()
+                                .alpha(IDLE_ORB_ALPHA)
+                                .scaleX(1f)
+                                .scaleY(1f)
+                                .setDuration(180)
+                                .start()
                             snapBubbleToX(container, params, targetX)
                         }
                     }
@@ -288,7 +299,15 @@ class FloatingBubbleService : Service() {
                 }
                 MotionEvent.ACTION_CANCEL -> {
                     hideCloseTarget()
-                    container.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
+                    val targetX = if (dockedOnRight) metrics.widthPixels - peekPx else -tuckedOffsetPx
+                    applyIconPeekOffset(docked = true, onRight = dockedOnRight)
+                    container.animate()
+                        .alpha(IDLE_ORB_ALPHA)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(150)
+                        .start()
+                    snapBubbleToX(container, params, targetX)
                     true
                 }
                 else -> false
@@ -298,6 +317,18 @@ class FloatingBubbleService : Service() {
         bubbleParams = params
         bubbleView = container
         runCatching { windowManager.addView(container, params) }
+    }
+
+    private fun applyIconPeekOffset(docked: Boolean, onRight: Boolean) {
+        val icon = bubbleIconView ?: return
+        val targetTranslation = if (!docked) {
+            0f
+        } else if (onRight) {
+            -dp(14).toFloat()
+        } else {
+            dp(14).toFloat()
+        }
+        icon.animate().translationX(targetTranslation).setDuration(150L).start()
     }
 
     private fun showCloseTarget() {
@@ -492,6 +523,7 @@ class FloatingBubbleService : Service() {
     private fun updateOrbPulse(running: Boolean) {
         val view = bubbleView ?: return
         if (running) {
+            view.alpha = 1f
             if (pulseAnimator == null) {
                 pulseAnimator = ValueAnimator.ofFloat(1f, 1.12f).apply {
                     duration = 650L
@@ -510,6 +542,7 @@ class FloatingBubbleService : Service() {
             pulseAnimator = null
             view.scaleX = 1f
             view.scaleY = 1f
+            view.alpha = IDLE_ORB_ALPHA
         }
     }
 
@@ -595,6 +628,7 @@ class FloatingBubbleService : Service() {
 
     private fun openAssistantOverlay() {
         val intent = Intent(this, AssistantOverlayActivity::class.java).apply {
+            putExtra(AssistantOverlayActivity.EXTRA_AUTO_LISTEN, true)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
         runCatching { startActivity(intent) }
@@ -618,6 +652,7 @@ class FloatingBubbleService : Service() {
         const val NOTIFICATION_ID = 4041
         const val ACTION_STOP = "com.uiagent.mobile.action.STOP_BUBBLE"
         const val ACTION_STOP_TASK = "com.uiagent.mobile.action.STOP_TASK"
+        private const val IDLE_ORB_ALPHA = 0.88f
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
