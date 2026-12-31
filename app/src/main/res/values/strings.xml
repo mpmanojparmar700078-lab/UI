@@ -90,7 +90,17 @@
     <string name="notification_channel_name">UI Agent Floating Assistant</string>
     <string name="notification_channel_desc">Keeps the floating assistant orb and live task status pill active over other apps.</string>
     <string name="notification_title">UI Agent is ready</string>
-    <string name="notification_text">Tap the floating orb over any app to speak or type a command.</string>
-    <string name="action_stop_bubble">Hide Orb</string>
+    <string name="notification_text">Tap the floating orb for controls or drag it to × to turn off.</string>
+    <string name="action_stop_bubble">Turn Off</string>
     <string name="action_stop_task">Stop Task</string>
+    <string name="overlay_chat_disabled_title">Floating chat abhi off hai</string>
+    <string name="overlay_chat_disabled_message">Floating window me chat system abhi band hai. Full chat use karne ke liye Open Full Chat tap karein.</string>
+    <string name="overlay_drag_dismiss_tip">Tip: Floating orb ko neeche × button par drag karke bhi directly off kar sakte ho.</string>
+    <string name="overlay_turn_off_bubble">Turn Off Floating Window</string>
+    <string name="overlay_open_full_chat">Open Full Chat</string>
+    <string name="overlay_bubble_active">Floating window ON</string>
+    <string name="overlay_bubble_inactive">Floating window OFF</string>
+    <string name="dismiss_bubble_label">Off</string>
+    <string name="cd_dismiss_bubble">Drag here to turn off floating window</string>
+    <string name="cd_turn_off_bubble">Turn off floating window</string>
 </resources>

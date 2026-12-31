@@ -16,6 +16,9 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.provider.Settings
 import android.text.TextUtils
 import android.util.TypedValue
@@ -43,6 +46,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.hypot
 
 class FloatingBubbleService : Service() {
 
@@ -50,10 +54,15 @@ class FloatingBubbleService : Service() {
     private lateinit var windowManager: WindowManager
     private var bubbleView: View? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
+    private var closeTargetView: View? = null
+    private var closeTargetCircle: FrameLayout? = null
+    private var closeTargetBg: GradientDrawable? = null
+    private var closeTargetLabel: TextView? = null
     private var statusPillView: View? = null
     private var statusPillText: TextView? = null
     private var bubbleBgDrawable: GradientDrawable? = null
     private var pulseAnimator: ValueAnimator? = null
+    private var isStoppingFromDismiss = false
 
     override fun onCreate() {
         super.onCreate()
@@ -94,6 +103,7 @@ class FloatingBubbleService : Service() {
         _isRunning.value = false
         pulseAnimator?.cancel()
         pulseAnimator = null
+        removeCloseTarget()
         removeViewSafe(bubbleView)
         bubbleView = null
         removeViewSafe(statusPillView)
@@ -215,8 +225,10 @@ class FloatingBubbleService : Service() {
         var initialTouchX = 0f
         var initialTouchY = 0f
         var moved = false
+        var overCloseTarget = false
 
         container.setOnTouchListener { _, event ->
+            if (isStoppingFromDismiss) return@setOnTouchListener true
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     initialX = params.x
@@ -224,36 +236,58 @@ class FloatingBubbleService : Service() {
                     initialTouchX = event.rawX
                     initialTouchY = event.rawY
                     moved = false
+                    overCloseTarget = false
                     container.animate().scaleX(0.92f).scaleY(0.92f).setDuration(90).start()
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = (event.rawX - initialTouchX).toInt()
                     val dy = (event.rawY - initialTouchY).toInt()
-                    if (abs(dx) > dp(6) || abs(dy) > dp(6)) {
+                    if (!moved && (abs(dx) > dp(6) || abs(dy) > dp(6))) {
                         moved = true
+                        showCloseTarget()
                     }
                     params.x = (initialX + dx).coerceIn(0, (metrics.widthPixels - sizePx).coerceAtLeast(0))
-                    params.y = (initialY + dy).coerceIn(dp(24), (metrics.heightPixels - sizePx - dp(40)).coerceAtLeast(dp(24)))
+                    params.y = (initialY + dy).coerceIn(dp(24), (metrics.heightPixels - sizePx - dp(16)).coerceAtLeast(dp(24)))
                     runCatching { windowManager.updateViewLayout(container, params) }
+
+                    if (moved) {
+                        val hovering = isPointOverCloseTarget(event.rawX, event.rawY)
+                        if (hovering != overCloseTarget) {
+                            overCloseTarget = hovering
+                            updateCloseTargetHighlight(hovering)
+                            if (hovering) {
+                                triggerHaptic(durationMs = 18L)
+                                container.animate().scaleX(0.84f).scaleY(0.84f).setDuration(110).start()
+                            } else {
+                                container.animate().scaleX(0.92f).scaleY(0.92f).setDuration(110).start()
+                            }
+                        }
+                    }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    container.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
-                    if (!moved) {
-                        openAssistantOverlay()
+                    if (moved && overCloseTarget) {
+                        dismissBubbleAndStop(container)
                     } else {
-                        val centerX = params.x + sizePx / 2
-                        val targetX = if (centerX < metrics.widthPixels / 2) {
-                            marginPx
+                        hideCloseTarget()
+                        container.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
+                        if (!moved) {
+                            openAssistantOverlay()
                         } else {
-                            (metrics.widthPixels - sizePx - marginPx).coerceAtLeast(marginPx)
+                            val centerX = params.x + sizePx / 2
+                            val targetX = if (centerX < metrics.widthPixels / 2) {
+                                marginPx
+                            } else {
+                                (metrics.widthPixels - sizePx - marginPx).coerceAtLeast(marginPx)
+                            }
+                            snapBubbleToX(container, params, targetX)
                         }
-                        snapBubbleToX(container, params, targetX)
                     }
                     true
                 }
                 MotionEvent.ACTION_CANCEL -> {
+                    hideCloseTarget()
                     container.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
                     true
                 }
@@ -264,6 +298,173 @@ class FloatingBubbleService : Service() {
         bubbleParams = params
         bubbleView = container
         runCatching { windowManager.addView(container, params) }
+    }
+
+    private fun showCloseTarget() {
+        if (closeTargetView != null) return
+
+        val circleSize = dp(60)
+        val circleBg = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor("#E60F172A"))
+            setStroke(dp(2), Color.parseColor("#88FFFFFF"))
+        }
+
+        val circle = FrameLayout(this).apply {
+            background = circleBg
+            elevation = dp(12).toFloat()
+            contentDescription = getString(R.string.cd_dismiss_bubble)
+        }
+
+        val closeIcon = ImageView(this).apply {
+            setImageResource(android.R.drawable.ic_menu_close_clear_cancel)
+            setColorFilter(Color.WHITE)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+        circle.addView(
+            closeIcon,
+            FrameLayout.LayoutParams(dp(26), dp(26), Gravity.CENTER),
+        )
+
+        val label = TextView(this).apply {
+            text = getString(R.string.dismiss_bubble_label)
+            setTextColor(Color.parseColor("#E2E8F0"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(6), 0, 0)
+        }
+
+        val wrapper = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            alpha = 0f
+            translationY = dp(48).toFloat()
+            addView(circle, LinearLayout.LayoutParams(circleSize, circleSize))
+            addView(
+                label,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+        }
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            y = dp(48)
+        }
+
+        closeTargetView = wrapper
+        closeTargetCircle = circle
+        closeTargetBg = circleBg
+        closeTargetLabel = label
+        runCatching { windowManager.addView(wrapper, params) }
+
+        wrapper.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .setDuration(180L)
+            .setInterpolator(DecelerateInterpolator())
+            .start()
+    }
+
+    private fun updateCloseTargetHighlight(hovering: Boolean) {
+        val circle = closeTargetCircle ?: return
+        val bg = closeTargetBg ?: return
+        val label = closeTargetLabel ?: return
+
+        if (hovering) {
+            bg.setColor(Color.parseColor("#EF4444"))
+            bg.setStroke(dp(2), Color.WHITE)
+            label.setTextColor(Color.parseColor("#FCA5A5"))
+            circle.animate().scaleX(1.22f).scaleY(1.22f).setDuration(120L).start()
+        } else {
+            bg.setColor(Color.parseColor("#E60F172A"))
+            bg.setStroke(dp(2), Color.parseColor("#88FFFFFF"))
+            label.setTextColor(Color.parseColor("#E2E8F0"))
+            circle.animate().scaleX(1f).scaleY(1f).setDuration(120L).start()
+        }
+    }
+
+    private fun isPointOverCloseTarget(rawX: Float, rawY: Float): Boolean {
+        val circle = closeTargetCircle ?: return false
+        val loc = IntArray(2)
+        circle.getLocationOnScreen(loc)
+        val centerX: Float
+        val centerY: Float
+        if (circle.width > 0 && circle.height > 0) {
+            centerX = loc[0] + circle.width / 2f
+            centerY = loc[1] + circle.height / 2f
+        } else {
+            val metrics = resources.displayMetrics
+            centerX = metrics.widthPixels / 2f
+            centerY = metrics.heightPixels - dp(98).toFloat()
+        }
+        return hypot(rawX - centerX, rawY - centerY) <= dp(78)
+    }
+
+    private fun hideCloseTarget() {
+        val target = closeTargetView ?: return
+        closeTargetView = null
+        closeTargetCircle = null
+        closeTargetBg = null
+        closeTargetLabel = null
+        target.animate()
+            .alpha(0f)
+            .translationY(dp(40).toFloat())
+            .setDuration(140L)
+            .withEndAction { removeViewSafe(target) }
+            .start()
+    }
+
+    private fun removeCloseTarget() {
+        val target = closeTargetView ?: return
+        closeTargetView = null
+        closeTargetCircle = null
+        closeTargetBg = null
+        closeTargetLabel = null
+        target.animate().cancel()
+        removeViewSafe(target)
+    }
+
+    private fun dismissBubbleAndStop(view: View) {
+        isStoppingFromDismiss = true
+        triggerHaptic(durationMs = 30L)
+        view.animate()
+            .alpha(0f)
+            .scaleX(0.2f)
+            .scaleY(0.2f)
+            .setDuration(150L)
+            .withEndAction {
+                removeCloseTarget()
+                stopSelf()
+            }
+            .start()
+    }
+
+    private fun triggerHaptic(durationMs: Long) {
+        runCatching {
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                getSystemService(VibratorManager::class.java)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+            if (vibrator?.hasVibrator() == true) {
+                vibrator.vibrate(
+                    VibrationEffect.createOneShot(durationMs, VibrationEffect.DEFAULT_AMPLITUDE)
+                )
+            }
+        }
     }
 
     private fun snapBubbleToX(view: View, params: WindowManager.LayoutParams, targetX: Int) {
